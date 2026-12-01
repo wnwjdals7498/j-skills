@@ -12,6 +12,7 @@
 | [`proj-mgmt-tool-v2`](./proj-mgmt-tool-v2/SKILL.md) | 장기 작업의 상태·결정·검증 기록을 로컬 문서로 관리 | 프로젝트 재개 정보, 작업 이력, 검증 기록 |
 | [`ctx-relay`](./ctx-relay/SKILL.md) | opencode + freellmapi처럼 모델이 계속 바뀌는 소형 모델 환경에서 레포 단위로 작업을 이어감 | `.ctx/` STATE·TASKS·LOG, 형식 검사 스크립트, AGENTS.md 트리거 |
 | [`public-tech-blog`](./public-tech-blog/SKILL.md) | 사내 조사 자료나 초안을 공개용 기술 블로그 글로 간결·위트·실습형으로 작성 | 블로그 Markdown, 제목 3안·태그 3안, 공개 전 점검 결과 |
+| [`herdr-crew-claude`](./herdr-crew-claude/SKILL.md) · [`herdr-crew-codex`](./herdr-crew-codex/SKILL.md) · [`herdr-crew-agy`](./herdr-crew-agy/SKILL.md) | herdr 안에서 메인 1개(판단·지시·소통)와 서브 최대 4개(나머지 전부)로 일함. 공통 규칙·스크립트는 [`herdr-crew-core`](./herdr-crew-core/RULES.md) | 주간 모델 카탈로그, 사용량 95% 차단 반영 모델 선택, `subs` 탭 2x2 서브 세션 |
 
 ## 원칙
 
@@ -26,7 +27,18 @@ python proj-mgmt-tool-v2/scripts/validate_skill.py
 python proj-mgmt-tool-v2/scripts/pmt.py --help
 python -m unittest discover -s ctx-relay/tests
 python -m unittest discover -s public-tech-blog/tests
+python -m unittest discover -s herdr-crew-core/tests
 ```
+
+### herdr-crew 설치(Linux)
+
+호스트 스킬 폴더를 각 도구의 스킬 경로에 심볼릭 링크로 걸고, 세션 시작 훅에 `herdr-crew-core/hooks/session-start.sh <claude|codex|agy>`를 등록합니다. 호스트 스킬 안의 `core`는 `../herdr-crew-core`를 가리키는 상대 링크입니다.
+
+| 도구 | 스킬 링크 | 훅 |
+| --- | --- | --- |
+| Claude Code(회사·개인) | `~/.claude/skills/herdr-crew-claude`, `~/.claude-personal/skills/herdr-crew-claude` | 각 `settings.json`의 `hooks.SessionStart` |
+| Codex | `~/.codex/skills/herdr-crew-codex` | `~/.codex/hooks.json`의 `SessionStart` |
+| Antigravity(agy) | `~/.gemini/config/skills/herdr-crew-agy` | `~/.gemini/config/hooks.json`의 `herdr-crew.SessionStart` |
 
 ## 설계 문서
 

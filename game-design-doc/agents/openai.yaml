@@ -1,0 +1,4 @@
+interface:
+  display_name: "게임 기획서(GDD)"
+  short_description: "기술 독립형 3계층 게임 기획서를 쓰고 통합 검토·결정 레지스터·검사 스크립트로 마무리한다"
+  default_prompt: "$game-design-doc 스킬로 이 게임의 기획서를 3계층 구조로 써 줘. 시작 전에 멀티플레이, 대상 플랫폼, 난수 재현 수준, 기존 문서와의 관계를 먼저 물어 줘."

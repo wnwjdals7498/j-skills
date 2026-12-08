@@ -1,6 +1,7 @@
 import contextlib
 import importlib.util
 import io
+import json
 import os
 import re
 import subprocess
@@ -26,6 +27,7 @@ COMBAT = """# L1-06a 전투
 - **규칙**: 피해 = max(1, ATK - DEF / 2)
 - **근거**: PT-03
 - **구현 단계**: R3
+- **상태**: 확정
 
 ## 수용 테스트
 
@@ -35,8 +37,12 @@ COMBAT = """# L1-06a 전투
 """
 
 
-def run_check(files, *args, extra_files=None):
-    """임시 폴더에 files를 쓰고 check_gdd.run 결과 (코드, 출력)을 돌려준다."""
+def run_check(files, *args, extra_files=None, strict=False):
+    """임시 폴더에 files를 쓰고 check_gdd.run 결과 (코드, 출력)을 돌려준다.
+
+    strict=False이면 규칙 필수 항목 검사를 끈다(`--rule-fields ""`). 규칙 제목만 적은 짧은 문서로
+    다른 검사를 시험하는 테스트가 많아서다. strict=True이거나 --rule-fields를 직접 주면 기본 그대로 돈다.
+    """
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp) / "gdd"
         root.mkdir()
@@ -47,10 +53,18 @@ def run_check(files, *args, extra_files=None):
         for name, text in (extra_files or {}).items():
             (Path(tmp) / name).write_text(text, encoding="utf-8")
         resolved = [a.replace("{tmp}", tmp) for a in args]
+        if not strict and "--rule-fields" not in resolved:
+            resolved = ["--rule-fields", "", *resolved]
         buf = io.StringIO()
         with contextlib.redirect_stderr(io.StringIO()):
             code = check_gdd.run([str(root), *resolved], out=buf)
         return code, buf.getvalue()
+
+
+def run_json(files, *args, extra_files=None, strict=False):
+    """--json 출력을 읽어 (코드, dict)를 돌려준다."""
+    code, out = run_check(files, "--json", *args, extra_files=extra_files, strict=strict)
+    return code, json.loads(out)
 
 
 class CleanFolderTest(unittest.TestCase):
@@ -463,7 +477,7 @@ def extract_skeleton_files():
 
 
 class SkeletonTest(unittest.TestCase):
-    """references/skeletons.md 의 뼈대가 검사를 통과한다."""
+    """references/skeletons.md 의 뼈대가 모든 검사를 통과한다(규칙 필수 항목 포함)."""
 
     def test_skeleton_files_are_extracted(self):
         files = extract_skeleton_files()
@@ -473,25 +487,63 @@ class SkeletonTest(unittest.TestCase):
             self.assertIn(name, files)
 
     def test_skeleton_passes(self):
-        code, out = run_check(extract_skeleton_files(), "--domains", DOMAINS)
+        code, out = run_check(extract_skeleton_files(), "--domains", DOMAINS, strict=True)
         self.assertEqual(code, 0, out)
         self.assertIn("U 항목 2개, 미확정 1개", out)
+        self.assertIn("금지 동의어: 용어표 1개", out)
+        self.assertIn("상수 CONST_: 등록 3개", out)
+        self.assertIn("테스트 없는 것 0개", out)
+
+    def test_skeleton_passes_require_tests(self):
+        code, out = run_check(extract_skeleton_files(), "--require-tests", strict=True)
+        self.assertEqual(code, 0, out)
 
     def test_skeleton_passes_final_once_u_is_resolved(self):
         files = extract_skeleton_files()
         reg = files["L0-03-decision-register.md"]
         self.assertIn("| U 대기 |", reg)
         files["L0-03-decision-register.md"] = reg.replace("| U 대기 |", "| U 확정 |")
-        code, out = run_check(files, "--final", "--domains", DOMAINS)
+        code, out = run_check(files, "--final", "--domains", DOMAINS, "--require-tests", strict=True)
         self.assertEqual(code, 0, out)
+
+    def test_skeleton_range_ids_are_expanded(self):
+        files = extract_skeleton_files()
+        qa = files["L1-09-qa.md"]
+        self.assertIn("`TEST_COMBAT_001`~`004`", qa)
+        self.assertIn("TEST_QA_901~902", qa)
+        code, out = run_check(files, "--prefixes", "RULE,TEST", strict=True)
+        self.assertEqual(code, 0, out)
+        files["L1-09-qa.md"] = qa.replace("`TEST_COMBAT_001`~`004`", "`TEST_COMBAT_001`~`005`")
+        code, out = run_check(files, strict=True)
+        self.assertEqual(code, 1)
+        self.assertIn("TEST_COMBAT_005 정의 없음", out)
+
+    def test_skeleton_trace_links_every_rule(self):
+        code, data = run_json(extract_skeleton_files(), "--trace", strict=True)
+        self.assertEqual(code, 0)
+        self.assertEqual(data["rules_without_tests"], [])
+        self.assertEqual([t["id"] for t in data["tests_without_rules"]],
+                         ["TEST_QA_901", "TEST_QA_902"])
+
+    def test_skeleton_catches_forbidden_synonym_and_constant_drift(self):
+        files = extract_skeleton_files()
+        files["L1-06a-combat.md"] += "\n상대의 Health가 0이면 쓰러진다.\n"
+        code, out = run_check(files, strict=True)
+        self.assertEqual(code, 1)
+        self.assertIn("금지 동의어 'Health' → `HP`", out)
+        files = extract_skeleton_files()
+        files["L1-04-input-ui.md"] += "\n선입력은 `CONST_SWING_BUFFER` = 4 TICK이다.\n"
+        code, out = run_check(files, strict=True)
+        self.assertEqual(code, 1)
+        self.assertIn("CONST_SWING_BUFFER 값이 서로 다름", out)
 
     def test_skeleton_psm_may_name_engine_but_layer_files_may_not(self):
         files = extract_skeleton_files()
         files["psm/psm_pc_engine.md"] += "\nUnity 매핑\n"
-        code, out = run_check(files)
+        code, out = run_check(files, strict=True)
         self.assertEqual(code, 0, out)
         files["L1-03-world.md"] += "\nUnity 매핑\n"
-        code, out = run_check(files)
+        code, out = run_check(files, strict=True)
         self.assertEqual(code, 1)
         self.assertIn("L1-03-world.md", out)
 

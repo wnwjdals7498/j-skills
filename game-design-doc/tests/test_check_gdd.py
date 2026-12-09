@@ -18,7 +18,7 @@ check_gdd = importlib.util.module_from_spec(_spec)
 sys.modules["check_gdd"] = check_gdd  # dataclass 가 모듈을 찾는다
 _spec.loader.exec_module(check_gdd)
 
-DOMAINS = "COMBAT,MINING,ITEM,MAP,TIME,SAVE,UI,INPUT,AUDIO,STORY,QA"
+DOMAINS = "COMBAT,MINING,ITEM,MAP,TIME,SAVE,UI,INPUT,AUDIO,MEDIA,STORY,QA"
 
 COMBAT = """# L1-06a 전투
 
@@ -483,7 +483,8 @@ class SkeletonTest(unittest.TestCase):
         files = extract_skeleton_files()
         for name in ("README.md", "L0-01-charter.md", "L0-02-glossary-ids.md",
                      "L0-03-decision-register.md", "L1-03-world.md", "L1-04-input-ui.md",
-                     "L1-06a-combat.md", "L1-09-qa.md", "psm/psm_pc_engine.md"):
+                     "L1-06a-combat.md", "L1-08-presentation-audio.md", "L1-09-qa.md",
+                     "psm/psm_pc_engine.md"):
             self.assertIn(name, files)
 
     def test_skeleton_passes(self):

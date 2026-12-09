@@ -11,6 +11,7 @@
   6. 마크다운 표 열 수 불일치
   7. --final: OPEN_ ID와 '미확정' 잔존
   8. 결정 레지스터의 U(사용자 결정) 항목 중 미확정 수
+  9. 빠지기 쉬운 계약 절(경고): 표현·입력·아이템 파일이 있는데 그리기 층 순서·상호작용 피드백 같은 절이 없음
 
 단독 실행 모드
   --trace        RULE↔TEST 연결표(마크다운, --json이면 JSON)
@@ -87,7 +88,42 @@ FIELD_ALIASES = {
 
 LAYER_PATTERN = r"^L[01][-_]"
 REGISTER_NAME = re.compile(r"decision|register|결정", re.I)
-SKIPPABLE = ("range", "synonym", "rule-fields", "const")
+SKIPPABLE = ("range", "synonym", "rule-fields", "const", "contracts")
+
+# 빠지기 쉬운 계약 절. (키, 이름, 파일 역할, 이름 정규식, 정할 것)
+# 역할 파일(Layer 0~1)이 있을 때만 본다. Layer 0~1 어느 파일이든 제목·표 머리·굵은 항목 이름에
+# 정규식이 걸리면 있는 것으로 본다. 없는 것은 경고다(오류가 아니다).
+CONTRACT_ROLES = {
+    "presentation": re.compile(r"present|표현|render|visual|graphic|그래픽|media", re.I),
+    "input": re.compile(r"input|입력", re.I),
+    "items": re.compile(r"item|아이템|inventory|인벤|가방|equip|장비", re.I),
+}
+CONTRACTS = (
+    ("draw-order", "그리기 층 순서", "presentation",
+     r"그리기\s*(?:층|순서|레이어)|그리는\s*순서|(?:렌더링?|표시|출력)\s*순서|(?:층|레이어)\s*순서"
+     r"|draw(?:ing)?\s*order|render(?:ing)?\s*order|z[\s-]?order",
+     "가림막(안개·시야)·효과·투사체·UI 틀의 앞뒤와 월드 창 자르기"),
+    ("anim-groups", "애니메이션 상태와 그림 그룹", "presentation",
+     r"애니메이션|애니|모션|그림\s*그룹|동작\s*그림|animation",
+     "상태마다 그림 그룹·프레임 수·프레임 지속·반복·끝난 뒤 상태"),
+    ("effect-owner", "효과 소유권", "presentation",
+     r"(?:효과|이펙트)\s*(?:소유|생성|대응|목록|분리|규칙)|(?:타격|명중|행동별)\s*(?:효과|이펙트)|effects?\b",
+     "행동 종류마다 생기는 효과·소리와 생기지 않는 효과"),
+    ("asset-meta", "에셋 기준점·메타데이터", "presentation",
+     r"에셋|자산\s*규약|기준점|피벗|앵커|\basset|\bpivot|\banchor",
+     "기준점·좌우 반전 식, 보조 에셋 헤더 값 중 쓰는 것과 무시하는 것"),
+    ("feedback", "상호작용 피드백", "input",
+     r"피드백|호버|마우스\s*오버|포인터\s*오버|강조|하이라이트|hover|highlight|feedback",
+     "대상별 오버·선택·드래그의 시작 조건·모양·층·사라지는 조건·우선순위"),
+    ("arbitration", "입력 중재", "input",
+     r"입력\s*(?:중재|우선순위|처리\s*순서|영역|차단|해석)|(?:지시|명령)\s*해석|중재|arbitration",
+     "입력 영역, 화면 이동과 월드 명령의 분리, 모달 중 차단, 같은 틱 처리 순서"),
+    ("item-handling", "물건 집기·놓기", "items",
+     r"집기|놓기|휴대|드래그|끌어\s*놓|물건\s*조작|아이템\s*조작|carry|drag|pick\s*up",
+     "집기·놓기 입력, 집는 순간 원래 칸에서 빠지는지, 커서에 붙는 그림, 놓는 곳별 결과, "
+     "들고 있는 동안 막는 입력, 칸 배치, 실패 반응"),
+)
+BOLD_LABEL = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+\*\*([^*]+)\*\*")
 
 FENCE_OPEN = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
 MARKER = re.compile(r"<!--\s*check_gdd:\s*(ignore-begin|ignore-end|ignore)\s*-->")
@@ -929,6 +965,42 @@ def check_synonyms(docs: List[Doc], layer_re: re.Pattern, syn: SynonymTables) ->
     return findings
 
 
+# ---------------------------------------------------------------- 빠지기 쉬운 계약 절
+
+def contract_labels(doc: Doc) -> List[str]:
+    """제목, 표 머리 행, 굵은 항목 이름(`- **그리기 순서**: ...`). 코드 블록·ignore 줄은 뺀다."""
+    labels = [text for idx, _, text in doc.headings if not doc.skip[idx]]
+    labels += [" ".join(t.header) for t, row in zip(doc.tables, doc.table_rows) if not doc.skip[row]]
+    for idx, line in enumerate(doc.lines):
+        if not doc.in_fence[idx] and not doc.skip[idx]:
+            m = BOLD_LABEL.match(line)
+            if m:
+                labels.append(m.group(1))
+    return labels
+
+
+def check_contracts(layer_docs: List[Doc]) -> Tuple[List[Finding], int]:
+    """역할 파일이 있는데 계약 절 이름이 Layer 0~1 어디에도 없으면 경고. (경고, 본 계약 수)를 돌려준다."""
+    findings: List[Finding] = []
+    owners = {role: next((d for d in layer_docs if rx.search(d.path.name)), None)
+              for role, rx in CONTRACT_ROLES.items()}
+    labels = [label for d in layer_docs for label in contract_labels(d)]
+    checked = 0
+    for _key, title, role, pattern, hint in CONTRACTS:
+        owner = owners[role]
+        if owner is None:
+            continue
+        checked += 1
+        rx = re.compile(pattern, re.I)
+        if any(rx.search(label) for label in labels):
+            continue
+        findings.append(Finding(
+            "contracts", owner.rel, 0,
+            f"{title}: 제목·표·항목 이름이 Layer 0~1 어디에도 없음. 정할 것: {hint}. "
+            f"쓸 것이 없으면 '해당 없음' 절을 둔다", "warn"))
+    return findings, checked
+
+
 # ---------------------------------------------------------------- 최종본·레지스터·DOMAIN
 
 def check_final(docs: List[Doc]) -> List[Finding]:
@@ -1181,6 +1253,7 @@ GROUPS = (
     ("rule-fields", "규칙 필수 항목"),
     ("const-conflict", "상수 값 불일치"),
     ("trace", "규칙 테스트 연결(--require-tests)"),
+    ("contracts", "빠지기 쉬운 계약 절"),
     ("table", "표 열 수 불일치"),
     ("final", "최종본 잔존 (OPEN_·미확정)"),
     ("register", "결정 레지스터"),
@@ -1196,7 +1269,8 @@ class Parser(argparse.ArgumentParser):
 
 def build_parser() -> argparse.ArgumentParser:
     p = Parser(description="GDD 폴더 검사: ID 중복·미정의·범위, Layer 0~1 금지어·금지 동의어, "
-                           "규칙 필수 항목, 상수 값 불일치, 표 열 수, 잔존 표기, 결정 레지스터. "
+                           "규칙 필수 항목, 상수 값 불일치, 표 열 수, 잔존 표기, 결정 레지스터, "
+                           "빠지기 쉬운 계약 절(경고). "
                            "--trace(규칙↔테스트 연결표)와 --impact(결정 영향 조회)는 단독 실행 모드다.")
     p.add_argument("folder", help="GDD 폴더")
     p.add_argument("--final", action="store_true",
@@ -1415,6 +1489,17 @@ def run(argv: Optional[Sequence[str]] = None, out=None) -> int:
             findings.append(Finding("trace", r["file"], r["line"],
                                     f"{r['id']}: 이 규칙을 참조하는 TEST 없음", "error", r["id"]))
 
+    # 빠지기 쉬운 계약 절
+    contract_missing = 0
+    if "contracts" not in skip_checks:
+        contract_findings, contracts_checked = check_contracts(layer_docs)
+        contract_missing = len(contract_findings)
+        findings.extend(contract_findings)
+        if contracts_checked:
+            info_lines.append(f"계약 절: {contracts_checked}개 중 없는 것 {contract_missing}개")
+        else:
+            info_lines.append("계약 절: 표현·입력·아이템 파일 없음 (검사 생략)")
+
     # 결정 레지스터
     register = find_register(docs, args.register, root)
     u_total: List[str] = []
@@ -1449,6 +1534,7 @@ def run(argv: Optional[Sequence[str]] = None, out=None) -> int:
             "constants": const_defs,
             "synonym_terms": len(syn.rules),
             "rule_fields_missing": dict(missing_counts),
+            "contracts_missing": contract_missing,
             "u_items": len(u_total),
             "u_pending": len(u_pending),
             "result": "fail" if errors else "pass",

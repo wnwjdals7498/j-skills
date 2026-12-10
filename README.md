@@ -14,6 +14,7 @@
 | [`public-tech-blog`](./public-tech-blog/SKILL.md) | 사내 조사 자료나 초안을 공개용 기술 블로그 글로 간결·위트·실습형으로 작성 | 블로그 Markdown, 제목 3안·태그 3안, 공개 전 점검 결과 |
 | [`game-design-doc`](./game-design-doc/SKILL.md) | 게임 기획서를 기술 독립형 3계층(CIM·PIM·PSM)으로 쓰고 통합 검토·결정 레지스터로 마무리 | 3계층 GDD 파일 뼈대, 결정 레지스터(U·R·T), 검사 스크립트 `check_gdd.py` |
 | [`herdr-crew-claude`](./herdr-crew-claude/SKILL.md) · [`herdr-crew-codex`](./herdr-crew-codex/SKILL.md) · [`herdr-crew-agy`](./herdr-crew-agy/SKILL.md) | herdr 안에서 메인 1개(판단·지시·소통)와 서브 최대 4개(나머지 전부)로 일함. 공통 규칙·스크립트는 [`herdr-crew-core`](./herdr-crew-core/RULES.md) | 주간 모델 카탈로그, 사용량 95% 차단 반영 모델 선택, `subs` 탭 2x2 서브 세션 |
+| [`meeting-board-html`](./meeting-board-html/SKILL.md) | 회의 녹취를 요약·다이어그램(draw.io 2배 PNG) 포함 단일 HTML로 만들고 사내 메신저 게시판 허용 인라인 CSS로 변환·검사 (대상: Claude Code 회사계정 전용) | 인라인 CSS 단일 HTML 조각, 정적 검사 스크립트 `check_board_html.py` |
 
 ## 원칙
 
@@ -30,6 +31,15 @@ python -m unittest discover -s ctx-relay/tests
 python -m unittest discover -s public-tech-blog/tests
 python -m unittest discover -s game-design-doc/tests
 python -m unittest discover -s herdr-crew-core/tests
+python -m unittest discover -s meeting-board-html/tests
+```
+
+### meeting-board-html 설치(Claude Code 회사계정 전용)
+
+Claude Code 회사계정(`~/.claude/skills/`)에만 심볼릭 링크를 건다. 개인계정(`~/.claude-personal/`)·Codex·Antigravity에는 링크하지 않는다.
+
+```bash
+ln -s /data/workspace/github/j-skills/meeting-board-html ~/.claude/skills/meeting-board-html
 ```
 
 ### herdr-crew 설치(Linux)

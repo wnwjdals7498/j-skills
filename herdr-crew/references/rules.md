@@ -1,9 +1,9 @@
 # herdr-crew 공통 규칙
 
 herdr(코딩 에이전트용 터미널 다중화 도구) 안에서 메인 세션 1개와 서브 세션 최대 4개로 일하는 규칙이다.
-호스트 스킬(`herdr-crew-claude`, `herdr-crew-codex`, `herdr-crew-agy`)이 이 파일을 읽게 하고, 아래 `CREW`와 대기 방법을 호스트 값으로 채운다.
+`herdr-crew` 스킬([`SKILL.md`](../SKILL.md))이 이 파일을 읽게 하고, 아래 `CREW`와 대기 방법을 호스트별 값([`hosts.md`](hosts.md))으로 채운다.
 
-- `CREW` = `python3 <호스트 스킬 폴더>/core/scripts/crew.py --main <호스트 값>`
+- `CREW` = `python3 <스킬 폴더>/scripts/crew.py --main <호스트 값>`
 - 사용자가 방식·모델을 직접 지정하면 그 지정이 이 규칙보다 우선한다.
 
 ## 0. 적용 조건
@@ -81,7 +81,7 @@ CREW pick <task> [--secret] [--avoid <agent>]...
 
 - 지시문에 자격 증명, 비밀값, `~/docs/.env` 내용, 고객·개인 데이터, 회사 비공개 소스가 들어가면 `--secret`을 붙인다. 외부 무료 LLM(opencode)이 빠진다.
 - `pick`이 하는 일: 메인과 같은 에이전트를 맨 뒤로 보냄, 5시간 또는 주간 사용률 95% 이상·cooldown인 에이전트를 건너뜀, 주간 초기화 24시간 이내이고 50% 이상 남은 에이전트를 앞당김(cost 3 제외).
-- claude-co(회사 계정)와 claude-per(개인 계정)는 다른 에이전트다. 계정별 실행 명령·설정 폴더는 호스트마다 다를 수 있다(`INSTALL.md`의 `local.json`).
+- claude-co(회사 계정)와 claude-per(개인 계정)는 다른 에이전트다. 계정별 실행 명령·설정 폴더는 호스트마다 다를 수 있다([`INSTALL.md`](../INSTALL.md)의 `local.json`).
 - 메인 외 에이전트가 모두 차단이면 `MAIN_FALLBACK`으로 메인과 같은 에이전트를 쓴다. 전부 차단(종료 코드 4)이면 초기화 시각과 함께 사용자에게 보고하고 멈춘다.
 - 선택 결과를 사용자 보고에 한 줄로 남긴다: `PICK` 줄의 에이전트:모델, 5h·주간 사용률, 초기화 시각.
 - 같은 작업이 같은 성능 등급에서 검증을 2번 통과하지 못하면 한 단계 위 task로 다시 `pick`한다(`lookup`·`edit` → `review` → `hard`).
@@ -102,7 +102,7 @@ CREW launch <agent> <model> --pane <pane>      # READY <name> <pane>
 RUN=$(CREW rundir)                             # 지시문·보고서 폴더
 # 지시문 작성: $RUN/<task-id>.brief.md
 herdr agent prompt <name> "다음 파일의 지시를 그대로 수행해: $RUN/<task-id>.brief.md"
-# 대기: 호스트 스킬의 대기 방법
+# 대기: references/hosts.md의 대기 방법
 herdr agent wait <name> --timeout <ms>
 herdr pane wait-output <pane> --match "CREW-DONE <task-id>" --source recent-unwrapped --lines 400 --timeout 3000
 # 보고서 읽기: $RUN/<task-id>.report.md
@@ -123,7 +123,7 @@ CREW release <name>                            # 검증 끝, 후속 작업 없�
 |---|---|---|
 | 새 폴더의 codex·agy·claude 서브 | 시작 직후 폴더 신뢰 창(`BLOCKED`) | 사용자가 신뢰 여부를 고른다. 도구·폴더마다 한 번 저장된다. |
 | Codex 메인 | 세션 시작 훅이 실행되지 않음(`/hooks`에서 SessionStart가 미승인) | 사용자가 Codex에서 `/hooks`를 열어 herdr-crew 훅을 신뢰한다. |
-| Claude 메인 | 스킬의 `core/RULES.md` 읽기에서 "Allow this read outside the working directories?" | 사용자가 답을 고른다. "계속 허용"을 고르면 다시 묻지 않는다. |
+| Claude 메인 | 스킬의 `references/rules.md` 읽기에서 "Allow this read outside the working directories?" | 사용자가 답을 고른다. "계속 허용"을 고르면 다시 묻지 않는다. |
 
 ### 지시문 형식
 
@@ -138,7 +138,7 @@ CREW release <name>                            # 검증 끝, 후속 작업 없�
 
 교차 확인 지시문에는 앞선 결론을 쓰지 않는다.
 
-멈춘 서브의 감지·재개(완료·질문·권한 확인창·사용량 한도 인수인계)와 단계형 순차 실행은 [`RESUME.md`](RESUME.md)를 따른다.
+멈춘 서브의 감지·재개(완료·질문·권한 확인창·사용량 한도 인수인계)와 단계형 순차 실행은 [`resume.md`](resume.md)를 따른다.
 
 ## 7. 검증
 
@@ -163,5 +163,5 @@ CREW release <name>                            # 검증 끝, 후속 작업 없�
 | "같은 Claude인데 괜찮겠지" | 메인과 같은 에이전트는 마지막 순위다. claude-co와 claude-per는 서로 다른 에이전트다. |
 | "서브 하나만 더 만들자" | 스페이스당 서브 4개가 상한이다. `release`하거나 기다린다. |
 | "결과가 그럴듯하다" | S 등급·무료 결과는 7절 검증 전에는 사실이 아니다. |
-| "서브가 승인 창에서 멈췄으니 눌러 주자" | 사용자에게 묻는다. 사용자가 "해도 되는 일이면 허용"을 위임한 경우만 `RESUME.md` 4절 기준으로 승인한다. |
-| "서브가 멈췄는지 가끔 들여다보자" | 띄우자마자 `scripts/watch_sub.sh`를 백그라운드로 건다(`RESUME.md`). |
+| "서브가 승인 창에서 멈췄으니 눌러 주자" | 사용자에게 묻는다. 사용자가 "해도 되는 일이면 허용"을 위임한 경우만 `references/resume.md` 4절 기준으로 승인한다. |
+| "서브가 멈췄는지 가끔 들여다보자" | 띄우자마자 `scripts/watch_sub.sh`를 백그라운드로 건다(`references/resume.md`). |

@@ -9,7 +9,7 @@ import json
 import os
 import sys
 
-SKILLS = {'claude': 'herdr-crew-claude', 'codex': 'herdr-crew-codex', 'agy': 'herdr-crew-agy'}
+HOSTS = ('claude', 'codex', 'agy')
 
 
 def message(host, env):
@@ -18,12 +18,13 @@ def message(host, env):
     if env.get('HERDR_CREW_ROLE') == 'sub':
         return ('[herdr-crew] 이 세션은 herdr 서브 세션이다(HERDR_CREW_ROLE=sub). herdr-crew 스킬을 적용하지 않는다. '
                 '받은 지시문을 직접 수행하고 다른 에이전트에게 위임하지 않는다.')
-    return (f'[herdr-crew] 이 세션은 herdr 안의 메인 세션이다(HERDR_ENV=1). 어떤 작업이든 시작하기 전에 {SKILLS[host]} 스킬을 읽고 따른다. '
+    return (f'[herdr-crew] 이 세션은 herdr 안의 메인 세션이다(HERDR_ENV=1). 호스트: {host}. '
+            '어떤 작업이든 시작하기 전에 herdr-crew 스킬을 읽고 따른다. '
             '메인은 판단·서브 지시·사용자 소통만 한다.')
 
 
 def render(host, env):
-    if host not in SKILLS:
+    if host not in HOSTS:
         return ''
     msg = message(host, env)
     if host == 'agy':

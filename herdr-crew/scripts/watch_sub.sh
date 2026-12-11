@@ -1,5 +1,5 @@
 #!/bin/sh
-# herdr-crew: 서브 감시. RESUME.md 1·4절.
+# herdr-crew: 서브 감시. references/resume.md 1·4절.
 # usage: watch_sub.sh <task-id> <pane> <agent-name> [--auto-approve]
 # env: RUN(기본: crew.py rundir), WATCH_INTERVAL(초, 기본 60),
 #      SAFE_RE / DANGER_RE (자동 승인 판단 정규식, grep -E -i)

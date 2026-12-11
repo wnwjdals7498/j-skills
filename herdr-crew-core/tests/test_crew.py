@@ -19,7 +19,10 @@ class CrewTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.env = patch.dict(os.environ, {'HOME': self.tmp.name, 'HERDR_CREW_HOME': self.tmp.name + '/config'}, clear=True)
+        # Windows의 Path.home()은 HOME이 아니라 USERPROFILE을 본다. SYSTEMROOT는 Windows 하위 프로세스에 필요하다.
+        env = {'HOME': self.tmp.name, 'USERPROFILE': self.tmp.name, 'HERDR_CREW_HOME': self.tmp.name + '/config'}
+        env.update({k: os.environ[k] for k in ('PATH', 'SYSTEMROOT') if k in os.environ})
+        self.env = patch.dict(os.environ, env, clear=True)
         self.env.start()
         self.addCleanup(self.env.stop)
         self.now = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
@@ -81,6 +84,16 @@ class CrewTest(unittest.TestCase):
         path.write_bytes(b'prefix "sonnet" middle "opus" suffix')
         self.assertEqual(crew.binary_aliases(path), ['sonnet', 'opus'])
 
+    def test_binary_aliases_from_model_list_text(self):
+        # 최신 Claude Code는 JS 문자열을 따옴표 없이 묶어 두므로 따옴표 탐색이 통하지 않는다. 모델 별칭 안내문을 쓴다.
+        path = Path(self.tmp.name) / 'binary'
+        decoy = b'[{"name": "x", "anthropicFamilyTier": "opus"}]'
+        path.write_bytes(decoy + b'Model override (`haiku`, `sonnet`, `opus`, `fable`, or a full ID). Use `inherit`')
+        self.assertEqual(crew.binary_aliases(path), ['haiku', 'sonnet', 'opus', 'fable'])
+        # 안내문에 없는 별칭은 내지 않는다. 문서 예시에 우연히 들어 있는 "opus"도 별칭 근거가 아니다.
+        path.write_bytes(decoy + b'Model override (`haiku`, `sonnet`, or a full ID). Use `inherit`')
+        self.assertEqual(crew.binary_aliases(path), ['haiku', 'sonnet'])
+
     def test_volatile_rank_live_cache_and_cooldown(self):
         ranked = crew.rank(self.tiers, {'agy': ['other'], 'codex': ['gpt-6.2-astra']}, 'hard')
         self.assertIn('agy:gemini-4-argon-high', [c['key'] for c in ranked])
@@ -122,6 +135,7 @@ class CrewTest(unittest.TestCase):
                 if args[:2] == ['pane', 'list']: return {'result': {'panes': [{'pane_id': 'p1', 'tab_id': 't', 'agent': 'codex'}]}}
                 if args[:2] == ['pane', 'layout']: return {'result': {'layout': {'panes': [{'pane_id': 'p1', 'rect': {'width': 122, 'height': 34}}]}}}
                 if args[:2] == ['pane', 'split']: return {'result': {'pane': {'pane_id': 'p2'}}}
+                if args[:2] == ['pane', 'process-info']: return {'result': {'process_info': {'foreground_processes': [{'name': 'bash'}]}}}
                 return {}
         os.environ['HERDR_WORKSPACE_ID'] = 'wy'
         for existing, operation in [(False, ['tab', 'create']), (True, ['pane', 'split'])]:
@@ -218,6 +232,147 @@ class CrewTest(unittest.TestCase):
         self.assertEqual(crew.run(crew.parser_build().parse_args(['release', 'p1']), fake), 0)
         self.assertIn(['pane', 'close', 'p1'], fake.calls)
         with self.assertRaises(ValueError): crew.run(crew.parser_build().parse_args(['release', 'p2']), fake)
+
+    def write_local(self):
+        # Windows PC 예: 회사=~/.claude-company, 개인=~/.claude(기본 claude)
+        crew.write_json(crew.home() / 'local.json', {'agents': {
+            'claude-co': {'command': 'claude', 'config_dir': '~/.claude-company', 'env': {'CLAUDE_CONFIG_DIR': '~/.claude-company'}},
+            'claude-per': {'command': 'claude', 'config_dir': '~/.claude', 'env': {'CLAUDE_CONFIG_DIR': None}}}})
+
+    def test_local_override_and_main(self):
+        self.write_local()
+        tiers = crew.load_tiers()
+        self.assertEqual(tiers['agents']['claude-co']['config_dir'], '~/.claude-company')
+        self.assertEqual(tiers['agents']['claude-co']['kind'], 'claude')
+        self.assertEqual(crew.main_agent('claude', tiers), 'claude-per')
+        os.environ['CLAUDE_CONFIG_DIR'] = os.path.join(self.tmp.name, '.claude-company')
+        self.assertEqual(crew.main_agent('claude', tiers), 'claude-co')
+        self.assertEqual(crew.main_agent('codex', tiers), 'codex')
+
+    def test_shell_command(self):
+        seed = crew.load_tiers()['agents']
+        self.assertEqual(crew.shell_command('posix', seed['claude-co'], 'sonnet'), 'HERDR_CREW_ROLE=sub env -u CLAUDE_CONFIG_DIR claude --model sonnet')
+        self.assertEqual(crew.shell_command('posix', seed['claude-per'], 'haiku'), 'HERDR_CREW_ROLE=sub claude-per --model haiku')
+        self.assertEqual(crew.shell_command('powershell', seed['claude-co'], 'sonnet'),
+                         "$env:HERDR_CREW_ROLE='sub'; Remove-Item Env:CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue; & 'claude' '--model' 'sonnet'")
+        self.write_local()
+        local = crew.load_tiers()['agents']
+        company = str(Path(self.tmp.name) / '.claude-company')
+        self.assertEqual(crew.shell_command('powershell', local['claude-co'], "it's"),
+                         f"$env:HERDR_CREW_ROLE='sub'; $env:CLAUDE_CONFIG_DIR='{company}'; & 'claude' '--model' 'it''s'")
+        self.assertEqual(crew.shell_command('cmd', local['claude-per'], 'sonnet'), 'set "HERDR_CREW_ROLE=sub" && set "CLAUDE_CONFIG_DIR=" && claude --model sonnet')
+        import shlex
+        self.assertEqual(shlex.split(crew.shell_command('posix', local['claude-co'], 'sonnet')),
+                         ['HERDR_CREW_ROLE=sub', 'env', 'CLAUDE_CONFIG_DIR=' + company, 'claude', '--model', 'sonnet'])
+
+    def test_pane_shell_and_launch_powershell(self):
+        class Fake:
+            def __init__(self, name): self.name, self.calls = name, []
+            def run(self, args):
+                self.calls.append(args)
+                if args[:2] == ['pane', 'process-info']:
+                    return {'result': {'process_info': {'foreground_processes': [{'name': self.name}]}}} if self.name else {}
+                return {}
+        for name, expected in [('powershell.exe', 'powershell'), ('C:\\Windows\\pwsh.exe', 'powershell'), ('cmd.exe', 'cmd'), ('zsh', 'posix')]:
+            self.assertEqual(crew.pane_shell(Fake(name), 'p1'), expected)
+        self.assertEqual(crew.pane_shell(Fake(None), 'p1'), 'powershell' if os.name == 'nt' else 'posix')
+        self.assertIn(crew.process_name('C:\\x\\PowerShell.EXE'), crew.SHELLS)
+        os.environ['HERDR_WORKSPACE_ID'] = 'wy'
+        fake = Fake('powershell.exe')
+        self.assertEqual(crew.run(crew.parser_build().parse_args(['launch', 'claude-per', 'sonnet', '--pane', 'p1']), fake), 0)
+        call = next(c for c in fake.calls if c[:2] == ['pane', 'run'])
+        self.assertEqual(call[-1], "$env:HERDR_CREW_ROLE='sub'; & 'claude-per' '--model' 'sonnet'")
+
+    def test_hud_usage(self):
+        current = self.now
+        ms = lambda t: t.timestamp() * 1000
+        cache = {'ok': True, 'fetchedAt': ms(current - dt.timedelta(minutes=5)), 'data': {
+            'five_hour': {'utilization': 96, 'resets_at': '2026-01-01T03:00:00+00:00'},
+            'seven_day': {'utilization': 28, 'resets_at': '2026-01-05T00:00:00+00:00'},
+            'seven_day_opus': {'utilization': 97, 'resets_at': '2026-01-05T00:00:00+00:00'}, 'seven_day_sonnet': None,
+            'limits': [{'group': 'weekly', 'percent': 99, 'resets_at': '2026-01-05T00:00:00+00:00', 'scope': {'model': {'display_name': 'Fable 5'}}},
+                       {'group': 'session', 'percent': 50, 'scope': None}]}}
+        usage = crew.hud_usage(cache, current)
+        self.assertEqual((usage['five'], usage['week'], usage['source']), (96, 28, 'hud cache'))
+        self.assertEqual(usage['scoped'], {'opus': 97, 'fable': 99})
+        self.assertFalse(usage['stale_cache'])
+        config_dir = Path(self.tmp.name) / '.claude-company'
+        hud = crew.hud_cache_path(config_dir)
+        self.assertEqual(hud.parent, Path(self.tmp.name) / '.hud' / 'cache')
+        crew.write_json(hud, dict(cache, fetchedAt=crew.now().timestamp() * 1000))
+        omc = config_dir / 'plugins/oh-my-claudecode/.usage-cache-anthropic.json'
+        crew.write_json(omc, {'timestamp': (crew.now().timestamp() - 3600) * 1000, 'data': {'fiveHourPercent': 1, 'weeklyPercent': 1}})
+        self.assertEqual(crew.claude_dir_usage(config_dir)['source'], 'hud cache')
+        crew.write_json(omc, {'timestamp': crew.now().timestamp() * 1000 + 1000, 'data': {'fiveHourPercent': 1, 'weeklyPercent': 1}})
+        self.assertEqual(crew.claude_dir_usage(config_dir)['source'], 'claude cache')
+        self.write_local()
+        self.assertEqual(set(crew.usages(crew.load_tiers())) >= {'claude-co', 'claude-per', 'codex', 'agy'}, True)
+
+
+class HookTest(unittest.TestCase):
+    HOOKS = Path(__file__).resolve().parents[1] / 'hooks'
+
+    def run_hook(self, args, env):
+        base = {k: os.environ[k] for k in ('PATH', 'SYSTEMROOT') if k in os.environ}
+        return subprocess.run(args, capture_output=True, env=dict(base, **env), check=True).stdout.decode('utf-8')
+
+    def test_session_start(self):
+        import sys
+        script = str(self.HOOKS / 'session-start.py')
+        main = self.run_hook([sys.executable, script, 'claude'], {'HERDR_ENV': '1'})
+        self.assertIn('herdr 안의 메인 세션', main); self.assertIn('herdr-crew-claude', main)
+        sub = self.run_hook([sys.executable, script, 'codex'], {'HERDR_ENV': '1', 'HERDR_CREW_ROLE': 'sub'})
+        self.assertIn('서브 세션', sub)
+        self.assertEqual(self.run_hook([sys.executable, script, 'claude'], {}), '')
+        self.assertEqual(self.run_hook([sys.executable, script, 'nope'], {'HERDR_ENV': '1'}), '')
+        agy = json.loads(self.run_hook([sys.executable, script, 'agy'], {'HERDR_ENV': '1'}))
+        self.assertIn('herdr-crew-agy', agy['injectSteps'][0]['systemMessage']['systemMessage'])
+        self.assertEqual(json.loads(self.run_hook([sys.executable, script, 'agy'], {})), {})
+
+
+class InstallTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        env = {'HOME': self.tmp.name, 'USERPROFILE': self.tmp.name, 'HERDR_CREW_HOME': self.tmp.name + '/config'}
+        env.update({k: os.environ[k] for k in ('PATH', 'SYSTEMROOT', 'COMSPEC') if k in os.environ})
+        patcher = patch.dict(os.environ, env, clear=True); patcher.start(); self.addCleanup(patcher.stop)
+        spec = importlib.util.spec_from_file_location('install', Path(__file__).resolve().parents[1] / 'scripts/install.py')
+        self.install = importlib.util.module_from_spec(spec); spec.loader.exec_module(self.install)
+
+    def test_register_idempotent(self):
+        home = Path(self.tmp.name)
+        for d in ('.claude', '.claude-personal', '.codex', '.gemini/config'):
+            (home / d).mkdir(parents=True)
+        (home / '.claude' / 'settings.json').write_text('{"model": "sonnet"}', encoding='utf-8')
+        fake_which = lambda name: '/bin/' + name if name in ('claude', 'claude-per', 'codex', 'agy') else None
+        with patch.object(self.install.shutil, 'which', fake_which), patch.object(self.install.Installer, 'fix_core_links', lambda self: None), redirect_stdout(io.StringIO()) as out:
+            self.install.Installer(True).run()
+            self.assertFalse((home / '.claude' / 'skills').exists())
+            self.install.Installer(False).run()
+            self.install.Installer(False).run()
+        text = '\n'.join(line for line in out.getvalue().splitlines() if not line.startswith('[dry-run]'))
+        self.assertEqual(text.count('hook added'), 4, text)
+        self.assertEqual(text.count('hook ok'), 4, text)
+        settings = json.loads((home / '.claude' / 'settings.json').read_text(encoding='utf-8'))
+        self.assertEqual(settings['model'], 'sonnet')
+        self.assertEqual(len(settings['hooks']['SessionStart']), 1)
+        command = settings['hooks']['SessionStart'][0]['hooks'][0]['command']
+        self.assertTrue(command.endswith(' claude'))
+        self.assertIn('session-start.py' if os.name == 'nt' else 'session-start.sh', command)
+        self.assertEqual(len(list((home / '.claude').glob('settings.json.bak-*-herdr-env'))), 1)
+        for link, target in [('.claude/skills/herdr-crew-claude', 'herdr-crew-claude'), ('.claude-personal/skills/herdr-crew-claude', 'herdr-crew-claude'),
+                             ('.codex/skills/herdr-crew-codex', 'herdr-crew-codex'), ('.gemini/config/skills/herdr-crew-agy', 'herdr-crew-agy')]:
+            self.assertTrue(self.install.Installer.same(home / link, self.install.REPO / target), link)
+        self.assertIn('herdr-crew', json.loads((home / '.gemini/config/hooks.json').read_text(encoding='utf-8')))
+
+    def test_conflicting_link_stops(self):
+        home = Path(self.tmp.name)
+        (home / '.codex' / 'skills' / 'herdr-crew-codex').mkdir(parents=True)
+        fake_which = lambda name: '/bin/codex' if name == 'codex' else None
+        with patch.object(self.install.shutil, 'which', fake_which), patch.object(self.install.Installer, 'fix_core_links', lambda self: None), redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.install.main([]), 2)
+        self.assertIn('STOP:', out.getvalue())
 
 
 if __name__ == '__main__': unittest.main()

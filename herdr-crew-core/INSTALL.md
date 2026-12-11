@@ -1,0 +1,67 @@
+# herdr-crew 설치 (Linux·macOS·Windows)
+
+전제: herdr, python3 3.8 이상, 쓰려는 CLI(`claude`, `codex`, `agy`)가 설치돼 있고 각 CLI에 한 번 로그인해 설정 폴더가 있다.
+
+## 1. 저장소
+
+```bash
+git clone https://github.com/wnwjdals7498/j-skills.git
+python3 j-skills/herdr-crew-core/scripts/install.py --dry-run   # 바꿀 내용만 출력
+python3 -m unittest discover -s j-skills/herdr-crew-core/tests
+```
+
+## 2. 호스트별 계정 설정(필요할 때만)
+
+`seed-tiers.json`의 기본값은 아래와 같다. 이 호스트가 같으면 이 단계를 건너뛴다.
+
+| 에이전트 | 계정 | 실행 | 설정 폴더 |
+|---|---|---|---|
+| `claude-co` | 회사 | `env -u CLAUDE_CONFIG_DIR claude` | `~/.claude` |
+| `claude-per` | 개인 | `claude-per`(래퍼, `CLAUDE_CONFIG_DIR=~/.claude-personal`) | `~/.claude-personal` |
+
+다르면 `~/.config/herdr-crew/local.json`에 바뀐 값만 적는다. `tiers.json`의 같은 에이전트 항목에 덮어쓴다(주간 갱신과 무관하게 유지된다).
+
+```json
+{
+  "agents": {
+    "claude-co":  {"command": "claude", "config_dir": "~/.claude-company", "env": {"CLAUDE_CONFIG_DIR": "~/.claude-company"}},
+    "claude-per": {"command": "claude", "config_dir": "~/.claude",         "env": {"CLAUDE_CONFIG_DIR": null}}
+  }
+}
+```
+
+- `command`: 실행 파일과 인자. 셸 문법을 쓰지 않는다(앞쪽 `env -u X`·`K=V`만 해석한다).
+- `env`: 서브를 띄울 때 넣을 환경변수. `null`은 지운다. `~`로 시작하는 값은 절대경로로 바꾼다.
+- `config_dir`: 메인 계정 판별(`CLAUDE_CONFIG_DIR`, 없으면 `~/.claude`와 비교)과 사용량 캐시 위치에 쓴다.
+
+crew.py는 서브 패널의 셸(PowerShell, cmd, POSIX 셸)을 `herdr pane process-info`로 보고 그 문법으로 실행 줄을 만든다.
+
+## 3. 스킬 링크와 세션 시작 훅
+
+```bash
+python3 j-skills/herdr-crew-core/scripts/install.py
+```
+
+- Claude: `local.json`까지 반영한 claude 에이전트마다 `<설정 폴더>/skills/herdr-crew-claude` 링크와 `settings.json`의 SessionStart 훅.
+- Codex: `~/.codex/skills/herdr-crew-codex`, `~/.codex/hooks.json`. agy: `~/.gemini/config/skills/herdr-crew-agy`, `~/.gemini/config/hooks.json`.
+- 훅 명령: POSIX는 `sh <스킬>/core/hooks/session-start.sh <host>`, Windows는 `python3 "<core>/hooks/session-start.py" <host>`. 둘 다 같은 문구를 낸다.
+- 바꾸는 파일은 `<파일>.bak-<시각>-herdr-env`로 백업한다. 다른 대상을 가리키는 링크가 있으면 `STOP:`을 내고 멈춘다.
+
+### Windows에서 다른 점
+
+- 심볼릭 링크 권한(개발자 모드)이 없으면 디렉터리 연결(junction)을 만든다.
+- git이 `core.symlinks=false`로 받으면 `herdr-crew-*/core`가 `../herdr-crew-core` 한 줄짜리 텍스트 파일이 된다. `install.py`가 이를 junction으로 바꾸고 `git update-index --skip-worktree`와 `.git/info/exclude`로 git 상태를 깨끗하게 유지한다. 개발자 모드를 켜고 `git config core.symlinks true`로 다시 받으면 이 처리는 필요 없다.
+- herdr 통합 훅은 `.ps1`이고 패널 셸은 기본이 Windows PowerShell이다.
+
+## 4. 사용량
+
+claude 사용률은 `<설정 폴더>/plugins/oh-my-claudecode/.usage-cache-anthropic.json`(oh-my-claudecode HUD)과 `~/.hud/cache/claude-usage-<해시>.json`(직접 만든 `hud.mjs` 상태줄) 중 더 최근 것을 쓴다. 둘 다 없으면 unknown이고 95% 차단이 적용되지 않는다. Codex는 `~/.codex/sessions` 로그를 읽는다.
+
+## 5. 확인
+
+```bash
+CREW="python3 j-skills/herdr-crew-core/scripts/crew.py --main claude"
+$CREW refresh --dry-run    # error·missing·untiered 확인
+$CREW pick lookup          # 첫 실행은 종료 코드 3(STALE)이 정상
+$CREW status
+```

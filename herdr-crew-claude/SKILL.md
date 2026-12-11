@@ -13,7 +13,7 @@ description: Claude Code가 herdr 안(HERDR_ENV=1)에서 메인 세션으로 실
 | 항목 | 값 |
 |---|---|
 | `CREW` | `python3 <이 SKILL.md 폴더>/core/scripts/crew.py --main claude` |
-| 메인 에이전트 | `--main claude`를 crew.py가 `CLAUDE_CONFIG_DIR`로 풀어 claude-co(`claude`, 회사, `~/.claude`) 또는 claude-per(`claude-per`, 개인, `~/.claude-personal`)로 정한다 |
+| 메인 에이전트 | `--main claude`를 crew.py가 `CLAUDE_CONFIG_DIR`(없으면 `~/.claude`)와 각 claude 에이전트의 `config_dir`을 비교해 claude-co(회사) 또는 claude-per(개인)로 정한다. 기본값은 claude-co=`~/.claude`, claude-per=`~/.claude-personal`(`claude-per` 래퍼)이고, 호스트마다 다른 값은 `~/.config/herdr-crew/local.json`이 덮어쓴다(`core/INSTALL.md`) |
 | 대기 방법 | Bash 도구 `run_in_background: true`로 `herdr agent wait <name> --timeout <ms>; herdr pane wait-output <pane> --match "CREW-DONE <task-id>" --source recent-unwrapped --lines 400 --timeout 3000`을 실행한다. 완료 알림이 오기 전에는 사용자와 소통하거나 다른 서브를 지시한다. 출력 파일을 폴링하지 않는다. |
 | 내장 서브에이전트 | `Agent` 도구. RULES.md 5절 마지막 순위다. |
 

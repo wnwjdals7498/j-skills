@@ -2,6 +2,7 @@
 """Select and manage a small crew of herdr agents."""
 import argparse
 import datetime as dt
+import hashlib
 import json
 import mmap
 import os
@@ -16,8 +17,26 @@ import time
 from typing import Any
 
 PERF = {'S': 1, 'M': 2, 'L': 3}
-SHELLS = {'bash', 'zsh', 'sh', 'fish', 'dash'}
+SHELLS = {'bash', 'zsh', 'sh', 'fish', 'dash', 'pwsh', 'powershell', 'cmd', 'nu'}
 SEED = Path(__file__).resolve().parent.parent / 'seed-tiers.json'
+WINDOWS = os.name == 'nt'
+TEXT = {'text': True, 'encoding': 'utf-8', 'errors': 'replace'}
+
+
+def expand(value):
+    return Path(os.path.expandvars(str(value))).expanduser()
+
+
+def same_path(a, b):
+    try:
+        return os.path.normcase(os.path.realpath(expand(a))) == os.path.normcase(os.path.realpath(expand(b)))
+    except (OSError, ValueError):
+        return False
+
+
+def process_name(value):
+    name = re.split(r'[\\/]', str(value))[-1].lower()
+    return name[:-4] if name.endswith('.exe') else name
 
 
 def now():
@@ -62,16 +81,82 @@ def load_tiers(create=False):
         else:
             path = SEED
     with path.open(encoding='utf-8') as stream:
-        return json.load(stream)
+        tiers = json.load(stream)
+    # 호스트별 덮어쓰기(local.json): 계정 폴더·실행 명령처럼 서버마다 다른 값만 둔다.
+    local = read_json(home() / 'local.json', {})
+    for agent, override in (local.get('agents', {}) if isinstance(local, dict) else {}).items():
+        if isinstance(override, dict) and agent in tiers.get('agents', {}):
+            tiers['agents'][agent] = dict(tiers['agents'][agent], **override)
+    return tiers
 
 
-def main_agent(value=None):
+def claude_agents(tiers):
+    return {a: c for a, c in tiers.get('agents', {}).items() if c.get('kind') == 'claude'}
+
+
+def main_agent(value=None, tiers=None):
     value = value or os.environ.get('HERDR_CREW_MAIN')
     if value == 'claude':
-        config = os.environ.get('CLAUDE_CONFIG_DIR', '')
-        personal = Path.home() / '.claude-personal'
-        return 'claude-per' if config and Path(config).expanduser().resolve() == personal.resolve() else 'claude-co'
+        config = os.environ.get('CLAUDE_CONFIG_DIR') or str(Path.home() / '.claude')
+        for agent, entry in claude_agents(tiers or load_tiers()).items():
+            if entry.get('config_dir') and same_path(config, entry['config_dir']):
+                return agent
+        return 'claude-co'
     return value
+
+
+def launch_spec(config):
+    """claude 계열 실행 정의를 (환경 변경, argv)로 푼다. command 앞의 `env -u X`·`K=V`도 해석한다."""
+    tokens = shlex.split(config.get('command', 'claude'))
+    env = {}
+    if tokens and tokens[0] == 'env':
+        tokens = tokens[1:]
+        while tokens:
+            if tokens[0] == '-u' and len(tokens) > 1:
+                env[tokens[1]] = None; tokens = tokens[2:]
+            elif re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*=.*', tokens[0]):
+                key, val = tokens[0].split('=', 1); env[key] = val; tokens = tokens[1:]
+            else:
+                break
+    for key, val in (config.get('env') or {}).items():
+        env[key] = None if val is None else str(expand(val)) if str(val).startswith('~') else str(val)
+    return env, tokens or ['claude']
+
+
+def ps_quote(value):
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def shell_command(shell, config, model):
+    """서브 패널 셸 문법에 맞춘 claude 실행 줄. posix는 기존 형식을 그대로 유지한다."""
+    env, argv = launch_spec(config)
+    if shell == 'posix':
+        if config.get('env'):
+            prefix = ['env'] + [x for k, v in env.items() for x in (['-u', k] if v is None else [k + '=' + v])]
+            return 'HERDR_CREW_ROLE=sub ' + shlex.join(prefix + argv) + ' --model ' + shlex.quote(model)
+        return 'HERDR_CREW_ROLE=sub ' + config['command'] + ' --model ' + shlex.quote(model)
+    if shell == 'cmd':
+        parts = ['set "HERDR_CREW_ROLE=sub"'] + ['set "' + k + '=' + ('' if v is None else v) + '"' for k, v in env.items()]
+        return ' && '.join(parts + [subprocess.list2cmdline(argv + ['--model', model])])
+    parts = ["$env:HERDR_CREW_ROLE='sub'"]
+    for key, val in env.items():
+        parts.append(f'Remove-Item Env:{key} -ErrorAction SilentlyContinue' if val is None else f'$env:{key}={ps_quote(val)}')
+    return '; '.join(parts + ['& ' + ' '.join(ps_quote(x) for x in argv + ['--model', model])])
+
+
+def pane_shell(herdr, pane):
+    try:
+        info = herdr.run(['pane', 'process-info', '--pane', pane])
+        info = info.get('result', info) if isinstance(info, dict) else {}
+        info = info.get('process_info', info)
+        names = [process_name(p.get('name', '') if isinstance(p, dict) else p) for p in info.get('foreground_processes', [])]
+    except (RuntimeError, AttributeError):
+        names = []
+    for name in names:
+        if name in ('pwsh', 'powershell'): return 'powershell'
+        if name == 'cmd': return 'cmd'
+        if name in SHELLS: return 'posix'
+    return 'powershell' if WINDOWS else 'posix'
 
 
 def normalized_window(percent, reset, current=None):
@@ -131,11 +216,49 @@ def codex_usage(lines, current=None):
     return result
 
 
-def usages():
+def hud_usage(data, current=None):
+    """~/.hud/hud.mjs 캐시(/api/oauth/usage 원본)를 claude_usage 형식으로 바꾼다."""
+    payload = data.get('data') or {}
+    scoped = []
+    for key, value in payload.items():
+        if key.startswith('seven_day_') and isinstance(value, dict) and isinstance(value.get('utilization'), (int, float)):
+            scoped.append({'id': key[len('seven_day_'):], 'percent': value['utilization'], 'resetsAt': value.get('resets_at')})
+    for limit in payload.get('limits') or []:
+        scope = (limit or {}).get('scope') or {}
+        model = scope.get('model') if isinstance(scope, dict) else None
+        if isinstance(model, dict) and limit.get('group') != 'session' and isinstance(limit.get('percent'), (int, float)):
+            name = str(model.get('id') or model.get('display_name') or '').lower()
+            scoped.append({'id': next((a for a in ('haiku', 'sonnet', 'opus', 'fable') if a in name), name), 'percent': limit['percent'], 'resetsAt': limit.get('resets_at')})
+    five, week = payload.get('five_hour') or {}, payload.get('seven_day') or {}
+    converted = {'timestamp': data.get('fetchedAt'), 'data': {
+        'fiveHourPercent': five.get('utilization'), 'fiveHourResetsAt': five.get('resets_at'),
+        'weeklyPercent': week.get('utilization'), 'weeklyResetsAt': week.get('resets_at'), 'scopedWeeklyBuckets': scoped}}
+    return dict(claude_usage(converted, current), source='hud cache')
+
+
+def hud_cache_path(config_dir):
+    # hud.mjs: sha1(path.resolve(dir).toLowerCase()).slice(0, 10)
+    digest = hashlib.sha1(os.path.abspath(expand(config_dir)).lower().encode('utf-8')).hexdigest()[:10]
+    return Path(os.environ.get('HERDR_CREW_HUD_DIR', str(Path.home() / '.hud'))).expanduser() / 'cache' / f'claude-usage-{digest}.json'
+
+
+def claude_dir_usage(config_dir):
+    found = []
+    omc = expand(config_dir) / 'plugins/oh-my-claudecode/.usage-cache-anthropic.json'
+    if omc.exists():
+        found.append(claude_usage(read_json(omc, {})))
+    hud = hud_cache_path(config_dir)
+    data = read_json(hud, {}) if hud.exists() else {}
+    if isinstance(data.get('data'), dict) and isinstance(data.get('fetchedAt'), (int, float)):
+        found.append(hud_usage(data))
+    found = [u for u in found if u.get('age_seconds') is not None] or found
+    return min(found, key=lambda u: u.get('age_seconds') if u.get('age_seconds') is not None else float('inf')) if found else {'source': 'unknown'}
+
+
+def usages(tiers=None):
     result = {}
-    for agent, dirname in [('claude-co', '.claude'), ('claude-per', '.claude-personal')]:
-        path = Path.home() / dirname / 'plugins/oh-my-claudecode/.usage-cache-anthropic.json'
-        result[agent] = claude_usage(read_json(path, {})) if path.exists() else {'source': 'unknown'}
+    for agent, config in claude_agents(tiers or load_tiers()).items():
+        result[agent] = claude_dir_usage(config['config_dir']) if config.get('config_dir') else {'source': 'unknown'}
     files = list((Path.home() / '.codex/sessions').glob('*/*/*/*.jsonl'))
     if files:
         try:
@@ -175,7 +298,7 @@ def rank(tiers, models, task, secret=False, avoid=(), allow_user_only=False):
 
 def handoff_status():
     try:
-        proc = subprocess.run(['handoff', 'status'], capture_output=True, text=True, timeout=10, check=False)
+        proc = subprocess.run([shutil.which('handoff') or 'handoff', 'status'], capture_output=True, timeout=10, check=False, **TEXT)
     except (OSError, subprocess.TimeoutExpired):
         return {}
     return {m.group(1): m.group(2) for line in proc.stdout.splitlines() if (m := re.match(r'^\s*\d+\.\s+(\S+)\s+(\S+)', line))}
@@ -211,17 +334,25 @@ def select_candidates(candidates, main, usage, state, handoff, current=None, liv
 
 
 def binary_aliases(path):
+    names = ('haiku', 'sonnet', 'opus', 'fable')
     with open(os.path.realpath(path), 'rb') as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as mapped:
-        return [name for name in ('haiku', 'sonnet', 'opus', 'fable')
-                if mapped.find(('"' + name + '"').encode()) != -1]
+        # 2.1.339 이후 실행 파일은 JS 문자열을 따옴표 없이 묶어 두므로, 에이전트 도구의 모델 별칭 안내문을 먼저 본다.
+        listed = re.search(rb'Model override \(((?:`[a-z]+`, )+)or a full ID\)', mapped)
+        if listed:
+            return [name for name in names if b'`' + name.encode() + b'`' in listed.group(1)]
+        return [name for name in names if mapped.find(('"' + name + '"').encode()) != -1]
 
 
 def extract_models(tiers):
     models: dict[str, list[str]] = {}
     errors = {}
     for agent, config in tiers['agents'].items():
-        command = 'claude' if agent == 'claude-co' else agent
-        executable = shutil.which(command)
+        if config.get('kind') == 'claude':
+            executable = shutil.which(launch_spec(config)[1][0])
+            if executable and config.get('config_dir') and not expand(config['config_dir']).is_dir():
+                executable = None
+        else:
+            executable = shutil.which(agent)
         if not executable or (agent == 'opencode' and config.get('hosts') and socket.gethostname() not in config['hosts']):
             continue
         models[agent] = []
@@ -233,7 +364,7 @@ def extract_models(tiers):
                 models[agent] = binary_aliases(binary)
             else:
                 args = {'agy': ['agy', 'models'], 'codex': ['codex', 'debug', 'models'], 'opencode': ['opencode', 'models']}[agent]
-                result = subprocess.run(args, capture_output=True, text=True, timeout=90, check=True)
+                result = subprocess.run([executable] + args[1:], capture_output=True, timeout=90, check=True, **TEXT)
                 if agent == 'codex':
                     models[agent] = [m['slug'] for m in json.loads(result.stdout)['models'] if m.get('visibility') == 'list']
                 elif agent == 'agy':
@@ -293,7 +424,7 @@ class HerdrError(RuntimeError):
 class Herdr:
     def run(self, args):
         try:
-            result = subprocess.run(['herdr'] + args, capture_output=True, text=True, check=False)
+            result = subprocess.run([shutil.which('herdr') or 'herdr'] + args, capture_output=True, check=False, **TEXT)
         except OSError as exc:
             raise RuntimeError(str(exc)) from exc
         if result.returncode:
@@ -377,7 +508,8 @@ def parser_build():
         if name == 'pick':
             sub.add_argument('task'); sub.add_argument('--secret', action='store_true'); sub.add_argument('--avoid', action='append', default=[])
             sub.add_argument('--allow-stale', action='store_true'); sub.add_argument('--allow-user-only', action='store_true')
-        if name == 'slot': sub.add_argument('--cwd', default=os.environ.get('PWD', str(Path.cwd())))
+        # Windows(Git Bash)의 PWD는 /d/... 형식이라 herdr.exe가 못 읽는다.
+        if name == 'slot': sub.add_argument('--cwd', default=str(Path.cwd()) if WINDOWS else os.environ.get('PWD', str(Path.cwd())))
         if name == 'launch':
             sub.add_argument('agent'); sub.add_argument('model'); sub.add_argument('--pane', required=True); sub.add_argument('--name'); sub.add_argument('--effort'); sub.add_argument('--timeout', type=int, default=60000)
         if name == 'release': sub.add_argument('target')
@@ -389,7 +521,7 @@ def parser_build():
 def run(args, herdr=None):
     herdr = herdr or Herdr()
     tiers = load_tiers(create=args.cmd == 'refresh' and not args.dry_run)
-    main = main_agent(args.main)
+    main = main_agent(args.main, tiers)
     if args.cmd == 'models':
         models, errors = extract_models(tiers)
         if args.json: emit({'models': models, 'errors': errors}, True)
@@ -417,7 +549,7 @@ def run(args, herdr=None):
             emit({'error': 'STALE'} if args.json else 'STALE: refresh catalog', args.json); return 3
         if stale and not args.json: print('STALE: using available catalog or seed')
         ranked = rank(tiers, catalog.get('models') if catalog else None, args.task, args.secret, args.avoid, args.allow_user_only)
-        usage = usages()
+        usage = usages(tiers)
         state = read_json(home() / 'state.json', {})
         live_models = get_live_models(tiers, ranked, state)
         selected, fallback = select_candidates(ranked, main, usage, state, handoff_status(), live_models=live_models)
@@ -433,7 +565,7 @@ def run(args, herdr=None):
     elif args.cmd == 'status':
         catalog = read_json(home() / 'catalog.json', {})
         updated = parse_time(catalog.get('updated_at'))
-        summary = {'main': main, 'updated_at': catalog.get('updated_at'), 'catalog_age_seconds': max(0, (now() - updated).total_seconds()) if updated else None, 'usage': usages(), 'panes': []}
+        summary = {'main': main, 'updated_at': catalog.get('updated_at'), 'catalog_age_seconds': max(0, (now() - updated).total_seconds()) if updated else None, 'usage': usages(tiers), 'panes': []}
         if os.environ.get('HERDR_WORKSPACE_ID'):
             try: summary['panes'] = subs_panes(herdr, workspace())[1]
             except RuntimeError as exc: summary['herdr_error'] = str(exc)
@@ -464,7 +596,7 @@ def run(args, herdr=None):
                 info = info.get('result', info)
                 info = info.get('process_info', info)
                 processes = info.get('foreground_processes', [])
-                if processes and all(os.path.basename(p.get('name', '') if isinstance(p, dict) else p) in SHELLS for p in processes):
+                if processes and all(process_name(p.get('name', '') if isinstance(p, dict) else p) in SHELLS for p in processes):
                     result = pane_id(pane); break
             if result is None and len(panes) < 4 and panes:
                 layout = herdr.run(['pane', 'layout', '--pane', pane_id(panes[0])])
@@ -491,7 +623,7 @@ def run(args, herdr=None):
             if not args.json: print(commands[-1], flush=True)
             return herdr.run(cmd)
         if agent.startswith('claude-'):
-            execute(['pane', 'run', args.pane, 'HERDR_CREW_ROLE=sub ' + config['command'] + ' --model ' + shlex.quote(args.model)])
+            execute(['pane', 'run', args.pane, shell_command(pane_shell(herdr, args.pane), config, args.model)])
             deadline = time.monotonic() + args.timeout / 1000
             while True:
                 try: execute(['agent', 'get', args.pane]); break
@@ -554,4 +686,7 @@ def main_cli(argv=None):
 
 
 if __name__ == '__main__':
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure'):
+            stream.reconfigure(encoding='utf-8')
     sys.exit(main_cli())

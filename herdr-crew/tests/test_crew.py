@@ -546,5 +546,164 @@ class InstallTest(unittest.TestCase):
             self.install.Installer(False).cleanup_git_exclude()
             self.assertEqual(exclude.read_text(encoding='utf-8'), '# comment\nkeep-me/\n')
 
+    def test_is_crew_hook_cmd_and_user_hook_preserved(self):
+        match = self.install.Installer.is_crew_hook_cmd
+        for cmd in (
+            'python3 /repo/herdr-crew/hooks/session-start.py claude',
+            'python3 "/path with space/herdr-crew/hooks/session-start.py" claude',
+            r'python3 C:\repo\herdr-crew-core\hooks\session-start.py codex',
+            r'python3 "C:\path with space\herdr-crew-core\hooks\session-start.py" agy',
+            'sh /home/u/.claude/skills/herdr-crew-claude/core/hooks/session-start.sh claude',
+            "sh '/home/u/dir space/herdr-crew-codex/core/hooks/session-start.sh' codex",
+            'sh ~/.gemini/config/skills/herdr-crew-agy/core/hooks/session-start.sh agy',
+            'sh herdr-crew/hooks/session-start.sh claude',
+            r'python3 herdr-crew-claude\core\hooks\session-start.py claude',
+        ):
+            self.assertTrue(match(cmd), cmd)
+        for cmd in (
+            'sh ~/my-herdr-crew-tools/session-start.sh --notify',
+            'sh ~/my-herdr-crew/hooks/session-start.sh claude',
+            'sh ~/herdr-crew-custom/hooks/session-start.sh claude',
+            'sh ~/herdr-crew-claude/hooks/session-start.sh claude',
+            'sh ~/herdr-crew-other/core/hooks/session-start.sh other',
+            'sh ~/herdr-crew/hooks/session-start.sh.bak claude',
+            'sh ~/herdr-crew/session-start.sh claude',
+        ):
+            self.assertFalse(match(cmd), cmd)
+        # 사용자 훅은 덮어쓰지 않고 유지하며 crew 훅을 별도로 추가한다
+        home = Path(self.tmp.name)
+        (home / '.claude').mkdir(parents=True)
+        user_cmd = 'sh ~/my-herdr-crew-tools/session-start.sh --notify'
+        settings_p = home / '.claude' / 'settings.json'
+        settings_p.write_text(json.dumps({'hooks': {'SessionStart': [{'matcher': '.*', 'hooks': [{'type': 'command', 'command': user_cmd}]}]}}), encoding='utf-8')
+        fake_which = lambda name: '/bin/claude' if name == 'claude' else None
+        with patch.object(self.install.shutil, 'which', fake_which), patch.object(self.install.Installer, 'cleanup_git_exclude', lambda self: None), redirect_stdout(io.StringIO()):
+            self.assertEqual(self.install.main([]), 0)
+        starts = json.loads(settings_p.read_text(encoding='utf-8'))['hooks']['SessionStart']
+        self.assertEqual(len(starts), 2)
+        self.assertEqual(starts[0]['hooks'][0]['command'], user_cmd)
+        self.assertIn('herdr-crew/hooks/session-start.', starts[1]['hooks'][0]['command'].replace('\\', '/'))
+
+    def test_preflight_prevents_partial_apply_on_bad_json_bom_and_readonly(self):
+        import stat
+        home = Path(self.tmp.name)
+        self.make_home_dirs(home)
+        old_repo = home / 'old-repo'
+        for name in ('herdr-crew-claude', 'herdr-crew-codex', 'herdr-crew-agy'):
+            (old_repo / name).mkdir(parents=True)
+        self.make_link(home / '.claude' / 'skills' / 'herdr-crew-claude', old_repo / 'herdr-crew-claude')
+        self.make_link(home / '.codex' / 'skills' / 'herdr-crew-codex', old_repo / 'herdr-crew-codex')
+        self.make_link(home / '.gemini' / 'config' / 'skills' / 'herdr-crew-agy', old_repo / 'herdr-crew-agy')
+        claude_p = home / '.claude' / 'settings.json'
+        codex_p = home / '.codex' / 'hooks.json'
+        agy_p = home / '.gemini' / 'config' / 'hooks.json'
+        claude_orig = json.dumps({'hooks': {'SessionStart': [{'hooks': [{'type': 'command', 'command': 'sh /old/herdr-crew-core/hooks/session-start.sh claude'}]}]}})
+        agy_orig = json.dumps({'herdr-crew': {'SessionStart': [{'type': 'command', 'command': 'python3 /old/herdr-crew-core/hooks/session-start.py agy'}]}})
+        claude_p.write_text(claude_orig, encoding='utf-8')
+        agy_p.write_text(agy_orig, encoding='utf-8')
+        fake_which = lambda name: '/bin/' + name if name in ('claude', 'codex', 'agy') else None
+
+        def assert_untouched():
+            self.assertTrue(os.path.lexists(home / '.claude' / 'skills' / 'herdr-crew-claude'))
+            self.assertFalse(os.path.lexists(home / '.claude' / 'skills' / 'herdr-crew'))
+            self.assertTrue(os.path.lexists(home / '.codex' / 'skills' / 'herdr-crew-codex'))
+            self.assertFalse(os.path.lexists(home / '.codex' / 'skills' / 'herdr-crew'))
+            self.assertTrue(os.path.lexists(home / '.gemini' / 'config' / 'skills' / 'herdr-crew-agy'))
+            self.assertFalse(os.path.lexists(home / '.gemini' / 'config' / 'skills' / 'herdr-crew'))
+            self.assertEqual(claude_p.read_text(encoding='utf-8'), claude_orig)
+            self.assertEqual(agy_p.read_text(encoding='utf-8'), agy_orig)
+
+        # 1) codex JSON 후행 쉼표 오류 -> claude·codex·agy 모두 무변경 STOP
+        codex_p.write_text('{"hooks": {},}', encoding='utf-8')
+        with patch.object(self.install.shutil, 'which', fake_which), patch.object(self.install.Installer, 'cleanup_git_exclude', lambda self: None), redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.install.main([]), 2)
+        self.assertIn('STOP:', out.getvalue())
+        assert_untouched()
+
+        # 2) codex UTF-8 BOM -> 모두 무변경 STOP
+        codex_p.write_bytes(b'\xef\xbb\xbf{"hooks": {}}')
+        with patch.object(self.install.shutil, 'which', fake_which), patch.object(self.install.Installer, 'cleanup_git_exclude', lambda self: None), redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.install.main([]), 2)
+        self.assertIn('STOP:', out.getvalue())
+        assert_untouched()
+
+        # 3) 읽기 전용 codex hooks.json -> traceback 없이 STOP(rc=2), 모두 무변경
+        codex_p.write_text('{"hooks": {}}', encoding='utf-8')
+        os.chmod(codex_p, stat.S_IREAD)
+        self.addCleanup(lambda: os.chmod(codex_p, stat.S_IREAD | stat.S_IWRITE) if codex_p.exists() else None)
+        with patch.object(self.install.shutil, 'which', fake_which), patch.object(self.install.Installer, 'cleanup_git_exclude', lambda self: None), redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.install.main([]), 2)
+        self.assertIn('STOP:', out.getvalue())
+        assert_untouched()
+
+    def test_new_link_created_before_old_link_removed_and_oserror_stops(self):
+        home = Path(self.tmp.name)
+        (home / '.codex').mkdir(parents=True)
+        old_target = home / 'old-repo' / 'herdr-crew-codex'
+        old_target.mkdir(parents=True)
+        old_link = home / '.codex' / 'skills' / 'herdr-crew-codex'
+        self.make_link(old_link, old_target)
+        fake_which = lambda name: '/bin/codex' if name == 'codex' else None
+
+        # 새 링크 생성에서 OSError가 나면 STOP(rc=2)이고 옛 링크가 살아 있어야 한다
+        def fail_link(inst, dst, src):
+            raise OSError('simulated link failure')
+
+        with patch.object(self.install.shutil, 'which', fake_which), patch.object(self.install.Installer, 'cleanup_git_exclude', lambda self: None), patch.object(self.install.Installer, 'make_dir_link', fail_link), redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.install.main([]), 2)
+        self.assertIn('STOP:', out.getvalue())
+        self.assertTrue(os.path.lexists(old_link))
+        self.assertFalse(os.path.lexists(home / '.codex' / 'skills' / 'herdr-crew'))
+
+        # 정상 실행 시 새 링크 생성이 옛 링크 제거보다 먼저 호출된다
+        order = []
+        orig_make = self.install.Installer.make_dir_link
+        orig_remove = self.install.Installer.remove_link
+
+        def trace_make(inst, dst, src):
+            order.append('make_new')
+            return orig_make(inst, dst, src)
+
+        def trace_remove(p):
+            order.append('remove_old')
+            return orig_remove(p)
+
+        with patch.object(self.install.shutil, 'which', fake_which), patch.object(self.install.Installer, 'cleanup_git_exclude', lambda self: None), patch.object(self.install.Installer, 'make_dir_link', trace_make), patch.object(self.install.Installer, 'remove_link', staticmethod(trace_remove)), redirect_stdout(io.StringIO()):
+            self.assertEqual(self.install.main([]), 0)
+        self.assertEqual(order, ['make_new', 'remove_old'])
+
+    def test_agy_preserves_other_keys_and_rejects_non_dict(self):
+        home = Path(self.tmp.name)
+        self.make_home_dirs(home)
+        agy_p = home / '.gemini' / 'config' / 'hooks.json'
+        # 1) herdr-crew 항목에 SessionStart가 없으면 다른 키를 보존하고 SessionStart만 추가
+        agy_p.write_text(json.dumps({
+            'other': {'SessionStart': [{'type': 'command', 'command': 'echo other'}]},
+            'herdr-crew': {'enabled': False, 'PreInvocation': [{'type': 'command', 'command': 'echo pre'}]},
+        }), encoding='utf-8')
+        fake_which = lambda name: '/bin/agy' if name == 'agy' else None
+        with patch.object(self.install.shutil, 'which', fake_which), patch.object(self.install.Installer, 'cleanup_git_exclude', lambda self: None), redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.install.main([]), 0)
+            self.assertEqual(self.install.main([]), 0)
+        data = json.loads(agy_p.read_text(encoding='utf-8'))
+        self.assertEqual(data['other'], {'SessionStart': [{'type': 'command', 'command': 'echo other'}]})
+        self.assertIs(data['herdr-crew']['enabled'], False)
+        self.assertEqual(data['herdr-crew']['PreInvocation'], [{'type': 'command', 'command': 'echo pre'}])
+        self.assertEqual(len(data['herdr-crew']['SessionStart']), 1)
+        self.assertIn('herdr-crew/hooks/session-start.', data['herdr-crew']['SessionStart'][0]['command'].replace('\\', '/'))
+        self.assertEqual(out.getvalue().count('hook added'), 1, out.getvalue())
+        self.assertEqual(out.getvalue().count('hook ok'), 1, out.getvalue())
+
+        # 2) herdr-crew 항목 자체가 객체가 아니면 아무것도 바꾸지 않고 STOP
+        agy_p.write_text(json.dumps({'herdr-crew': 'invalid'}), encoding='utf-8')
+        claude_p = home / '.claude' / 'settings.json'
+        claude_p.write_text('{"model": "sonnet"}', encoding='utf-8')
+        fake_both = lambda name: '/bin/' + name if name in ('claude', 'agy') else None
+        with patch.object(self.install.shutil, 'which', fake_both), patch.object(self.install.Installer, 'cleanup_git_exclude', lambda self: None), redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.install.main([]), 2)
+        self.assertIn('STOP:', out.getvalue())
+        self.assertFalse(os.path.lexists(home / '.claude' / 'skills' / 'herdr-crew'))
+        self.assertEqual(claude_p.read_text(encoding='utf-8'), '{"model": "sonnet"}')
+
 
 if __name__ == '__main__': unittest.main()

@@ -57,15 +57,47 @@ python3 j-skills/herdr-crew/scripts/install.py
 
 이전 버전은 호스트별 스킬 폴더(`herdr-crew-claude`, `herdr-crew-codex`, `herdr-crew-agy`)와 `herdr-crew-core`로 나뉘어 있었다.
 
+- **작업 중단 후 이전:** 진행 중인 herdr-crew 세션은 옛 경로(`crew.py`, `RULES.md` 등)를 쓰므로 진행 중인 작업을 끝낸 뒤 옮긴다. `git pull`부터 `install.py` 실행 사이에는 세션 시작 훅이 사라진 경로를 가리키므로 새 세션을 열지 않는다.
+
+### Linux·macOS (및 Windows `core.symlinks=true`)
+
 ```bash
 git -C j-skills pull
 python3 j-skills/herdr-crew/scripts/install.py --dry-run   # 옮길 옛 링크·훅 확인
 python3 j-skills/herdr-crew/scripts/install.py
 ```
 
-- 옛 링크(`herdr-crew-claude`, `herdr-crew-codex`, `herdr-crew-agy`)가 링크(또는 junction)이고 대상의 마지막 이름이 일치하면(대상이 사라진 끊긴 링크 포함) 링크 자체만 지우고 `herdr-crew` 링크를 새로 만든다. 대상 폴더 내용이나 실제 폴더·파일은 건드리지 않으며, 조건에 맞지 않으면 `STOP:`을 내고 멈춘다.
+### Windows에서 이전 `install.py`로 설치한 경우 (`herdr-crew-*/core` junction + `skip-worktree`)
+
+이전 `install.py`가 `herdr-crew-*/core`를 디렉터리 연결(junction)과 `skip-worktree`로 바꾼 저장소에서는 `git pull`이 아래 오류로 거부된다.
+
+```text
+error: Your local changes to the following files would be overwritten by merge: herdr-crew-agy/core, herdr-crew-claude/core, herdr-crew-codex/core
+```
+
+PowerShell에서 저장소 루트로 이동해 `git pull` 전에 junction과 `skip-worktree`를 먼저 푼다(`cmd /c rmdir`에 `/s`를 붙이지 않는다).
+
+```powershell
+Set-Location j-skills
+git status --porcelain          # 출력이 없어야 한다
+foreach ($n in 'claude','codex','agy') {
+  $p = "herdr-crew-$n\core"
+  if ((Get-Item $p -Force).LinkType -ne 'Junction') { "STOP not a junction: $p"; return }
+  cmd /c rmdir $p               # 링크만 지운다. /s 를 붙이지 않는다
+  git update-index --no-skip-worktree "herdr-crew-$n/core"
+  git checkout -- "herdr-crew-$n/core"
+}
+git pull
+python3 herdr-crew/scripts/install.py --dry-run
+python3 herdr-crew/scripts/install.py
+```
+
+### `install.py`가 이전하는 항목과 주의
+
+- 옛 링크(`herdr-crew-claude`, `herdr-crew-codex`, `herdr-crew-agy`)가 링크(또는 junction)이고 대상의 마지막 이름이 일치하면(대상이 사라진 끊긴 링크 포함) 새 `herdr-crew` 링크를 먼저 만든 뒤 옛 링크 자체만 지운다. 대상 폴더 내용이나 실제 폴더·파일은 건드리지 않으며, 사전 검사에서 하나라도 조건에 맞지 않으면 아무것도 바꾸지 않고 `STOP:`을 내고 멈춘다.
 - 각 도구의 세션 시작 훅 설정에서 옛 경로(`herdr-crew-core`, `herdr-crew-<host>/core`) 명령을 새 경로로 그 자리에서 바꾼다. 같은 파일의 다른 훅은 순서와 내용까지 유지하며, 바꾸기 전 백업을 만든다.
 - 이전 설치가 저장소 `.git/info/exclude`에 남긴 `/herdr-crew-*/core/` 줄이 있으면 함께 지운다.
+- **Codex 훅 재승인:** Codex는 세션 시작 훅 명령이 바뀌면 Codex에서 `/hooks`를 열어 SessionStart 훅을 다시 승인해야 할 수 있다.
 
 ## 5. 사용량
 

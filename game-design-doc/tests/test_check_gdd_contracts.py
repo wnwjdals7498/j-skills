@@ -159,7 +159,7 @@ class ContractSkeletonTest(unittest.TestCase):
         code, out = run_check(extract_skeleton_files(), strict=True)
         self.assertEqual(code, 0, out)
         self.assertNotIn(GROUP, out)
-        self.assertIn("계약 절: 6개 중 없는 것 0개", out)
+        self.assertIn("계약 절: 11개 중 없는 것 0개", out)
 
     def test_removing_a_skeleton_section_warns(self):
         files = extract_skeleton_files()

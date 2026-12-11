@@ -1,17 +1,27 @@
 # 자동 검사 예시 (pre-commit 훅 · CI)
 
-`check_gdd.py`는 표준 라이브러리만 쓰고 종료 코드가 0(오류 없음) 또는 1(오류 있음)이라 어느 CI에도 한 줄로 걸린다. 아래 경로(`docs/gdd`, `tools/game-design-doc/scripts/check_gdd.py`)는 예시다. 저장소에 맞게 바꾼다.
+`check_gdd.py`는 표준 라이브러리만 쓰고 종료 코드가 0(오류 없음) 또는 1(오류 있음)이라 어느 CI에도 한 줄로 걸린다. 아래 경로(`docs/gdd`, `tools/game-design-doc/scripts/check_gdd.py`)는 예시다. 저장소에 맞게 바꾼다. 검사 항목과 JSON 형식은 [checker.md](checker.md)에 있다.
+
+## 목차
+
+- [시점별 옵션](#시점별-옵션)
+- [pre-commit 훅 (git)](#pre-commit-훅-git)
+- [GitHub Actions](#github-actions)
+- [다른 CI (GitLab CI, Jenkins, 일반 셸)](#다른-ci-gitlab-ci-jenkins-일반-셸)
+- [처음 걸 때](#처음-걸-때)
 
 ## 시점별 옵션
 
+아래 예제는 본격 규모(`--scale full`)다. 표준이면 `--scale standard`, 한 장이면 `--scale lite`로 바꾸고 `--require-tests`를 뺀다.
+
 | 시점 | 명령 | 이유 |
 | --- | --- | --- |
-| 커밋 전(작업 중) | `check_gdd.py docs/gdd` | 미확정 U와 조건부 금지 동의어는 경고로만 보인다 |
-| 풀 리퀘스트 | `check_gdd.py docs/gdd --require-tests --json` | 테스트 없는 RULE을 오류로 막는다. JSON은 주석 만들기용 |
-| 최종본·릴리스 | `check_gdd.py docs/gdd --final --require-tests` | `OPEN_`·`미확정`·미확정 U 잔존도 오류 |
+| 커밋 전(작업 중) | `check_gdd.py docs/gdd --scale full` | 미확정 U, 없는 필수 절, 조건부 금지 동의어는 경고로만 보인다 |
+| 풀 리퀘스트 | `check_gdd.py docs/gdd --scale full --require-tests --json` | 테스트 없는 RULE을 오류로 막는다. JSON은 주석 만들기용 |
+| 최종본·릴리스 | `check_gdd.py docs/gdd --scale full --final --require-tests` | 남은 `OPEN_`·`미확정`·`TBD`, 미확정 U, 없는 필수 절도 오류 |
 | 이미 쓴 문서에 처음 거는 날 | `check_gdd.py docs/gdd --rule-fields 근거 --skip synonym` | 한꺼번에 막히지 않게 검사를 줄이고, 고친 만큼 다시 켠다 |
 
-JSON 결과는 `{"errors":[...],"warnings":[...],"stats":{...}}`이고 항목마다 `check`, `file`, `line`, `message`, `id`가 있다. `file`은 검사한 폴더 기준 상대 경로, `line`은 0이면 파일 단위 항목이다. 종료 코드는 글 출력과 같다.
+번역본이 있으면 `--exclude en`처럼 빼고, 번역 폴더는 따로 한 번 더 검사한다(`check_gdd.py docs/gdd/en`).
 
 ## pre-commit 훅 (git)
 
@@ -34,7 +44,7 @@ snapshot="$(mktemp -d)"
 trap 'rm -rf "$snapshot"' EXIT
 git ls-files -z -- "$GDD_DIR" | git checkout-index -z --stdin --prefix="$snapshot/"
 
-if ! "$PYTHON" "$CHECK" "$snapshot/$GDD_DIR" --require-tests; then
+if ! "$PYTHON" "$CHECK" "$snapshot/$GDD_DIR" --scale full --require-tests; then
   echo "GDD 검사 실패: 위 오류를 고친다. 일부러 남기는 줄은 <!-- check_gdd: ignore --> 로 뺀다." >&2
   exit 1
 fi
@@ -49,7 +59,7 @@ repos:
     hooks:
       - id: check-gdd
         name: GDD 검사
-        entry: python3 tools/game-design-doc/scripts/check_gdd.py docs/gdd --require-tests
+        entry: python3 tools/game-design-doc/scripts/check_gdd.py docs/gdd --scale full --require-tests
         language: system
         pass_filenames: false
         files: ^docs/gdd/.*\.md$
@@ -81,7 +91,7 @@ jobs:
         env:
           GDD_DIR: docs/gdd
         run: |
-          python tools/game-design-doc/scripts/check_gdd.py "$GDD_DIR" --require-tests --json > gdd-report.json || status=$?
+          python tools/game-design-doc/scripts/check_gdd.py "$GDD_DIR" --scale full --require-tests --json > gdd-report.json || status=$?
           python .github/scripts/gdd_annotate.py < gdd-report.json
           exit "${status:-0}"
 ```
@@ -117,7 +127,7 @@ print(f"GDD 검사: 오류 {stats['errors']}건, 경고 {stats['warnings']}건, 
 ```yaml
       - name: GDD 최종본 검사
         if: startsWith(github.ref, 'refs/heads/release/')
-        run: python tools/game-design-doc/scripts/check_gdd.py docs/gdd --final --require-tests
+        run: python tools/game-design-doc/scripts/check_gdd.py docs/gdd --scale full --final --require-tests
 ```
 
 ## 다른 CI (GitLab CI, Jenkins, 일반 셸)
@@ -129,18 +139,19 @@ print(f"GDD 검사: 오류 {stats['errors']}건, 경고 {stats['warnings']}건, 
 gdd-check:
   image: python:3
   script:
-    - python tools/game-design-doc/scripts/check_gdd.py docs/gdd --require-tests
+    - python tools/game-design-doc/scripts/check_gdd.py docs/gdd --scale full --require-tests
   rules:
     - changes: ["docs/gdd/**/*"]
 ```
 
 ```bash
 # 일반 셸: 결과를 파일로 남기고 실패하면 비정상 종료
-python3 tools/game-design-doc/scripts/check_gdd.py docs/gdd --require-tests --json > gdd-report.json
+python3 tools/game-design-doc/scripts/check_gdd.py docs/gdd --scale full --require-tests --json > gdd-report.json
 ```
 
 ## 처음 걸 때
 
 - 규칙 항목이 아직 일부만 있으면 `--rule-fields 근거`처럼 필수 항목을 줄여 시작한다. 빈 문자열(`--rule-fields ""`)은 이 검사를 끈다.
 - 용어표의 금지 동의어가 `type`, `level` 같은 흔한 영어 낱말이면 데이터 필드 이름과 겹쳐 오탐이 많다. 용어표에 `level(문장 중)`처럼 괄호 주석을 달면 경고 하나로 묶인다. 의도한 줄은 `<!-- check_gdd: ignore -->`로 뺀다.
-- `--skip synonym,const,rule-fields,range`로 새 검사를 하나씩 끌 수 있다. 끈 검사는 고친 뒤 다시 켠다.
+- `--skip`에 쉼표로 이어 적어 검사를 하나씩 끌 수 있다. 쓸 수 있는 이름은 `range,synonym,rule-fields,const,contracts,modules,links`다. 끈 검사는 고친 뒤 다시 켠다.
+- 파일 이름이 `L0-`·`L1-`로 시작하지 않으면 "검사 대상 없음"이 나온다. `--layer-pattern`으로 알려 준다.

@@ -12,7 +12,7 @@
 | [`proj-mgmt-tool-v2`](./proj-mgmt-tool-v2/SKILL.md) | 장기 작업의 상태·결정·검증 기록을 로컬 문서로 관리 | 프로젝트 재개 정보, 작업 이력, 검증 기록 |
 | [`ctx-relay`](./ctx-relay/SKILL.md) | opencode + freellmapi처럼 모델이 계속 바뀌는 소형 모델 환경에서 레포 단위로 작업을 이어감 | `.ctx/` STATE·TASKS·LOG, 형식 검사 스크립트, AGENTS.md 트리거 |
 | [`public-tech-blog`](./public-tech-blog/SKILL.md) | 사내 조사 자료나 초안을 공개용 기술 블로그 글로 간결·위트·실습형으로 작성 | 블로그 Markdown, 제목 3안·태그 3안, 공개 전 점검 결과 |
-| [`game-design-doc`](./game-design-doc/SKILL.md) | 게임 기획서를 기술 독립형 3계층(CIM·PIM·PSM)으로 쓰고 통합 검토·결정 레지스터로 마무리 | 3계층 GDD 파일 뼈대, 결정 레지스터(U·R·T), 검사 스크립트 `check_gdd.py` |
+| [`game-design-doc`](./game-design-doc/SKILL.md) | 게임 기획서를 엔진과 무관하게 새로 쓰거나 검토·보완. 한 장·표준·본격 규모와 게임에 있는 모듈을 골라 디지털·비디지털 게임에 모두 사용 | 규모별 기획서와 예시 뼈대 3벌, 모듈별 계약 표, 결정 레지스터(U·R·T), 검사 스크립트 `check_gdd.py` |
 | [`herdr-crew`](./herdr-crew/SKILL.md) | Claude Code·Codex·Antigravity(agy)가 herdr 안에서 메인 1개(판단·지시·소통)와 서브 최대 4개(나머지 전부)로 일함 | 주간 모델 카탈로그, 사용량 95% 차단 반영 모델 선택, `subs` 탭 2x2 서브 세션 |
 | [`meeting-board-html`](./meeting-board-html/SKILL.md) | 회의 녹취를 요약·다이어그램(draw.io 2배 PNG) 포함 단일 HTML로 만들고 사내 메신저 게시판 허용 인라인 CSS로 변환·검사 (대상: Claude Code 회사계정 전용) | 인라인 CSS 단일 HTML 조각, 정적 검사 스크립트 `check_board_html.py` |
 

@@ -75,7 +75,7 @@ python3 j-skills/herdr-crew/scripts/install.py
 error: Your local changes to the following files would be overwritten by merge: herdr-crew-agy/core, herdr-crew-claude/core, herdr-crew-codex/core
 ```
 
-PowerShell에서 저장소 루트로 이동해 `git pull` 전에 junction과 `skip-worktree`를 먼저 푼다(`cmd /c rmdir`에 `/s`를 붙이지 않는다).
+PowerShell을 저장소의 상위 폴더에서 열어 `git pull` 전에 junction과 `skip-worktree`를 먼저 푼다(`cmd /c rmdir`에 `/s`를 붙이지 않는다).
 
 ```powershell
 Set-Location j-skills

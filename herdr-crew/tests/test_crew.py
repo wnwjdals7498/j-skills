@@ -705,5 +705,66 @@ class InstallTest(unittest.TestCase):
         self.assertFalse(os.path.lexists(home / '.claude' / 'skills' / 'herdr-crew'))
         self.assertEqual(claude_p.read_text(encoding='utf-8'), '{"model": "sonnet"}')
 
+    def test_shared_skills_folder_migration(self):
+        home = Path(self.tmp.name)
+        for d in ('.claude/skills', '.claude-company', '.codex', '.gemini/config'):
+            (home / d).mkdir(parents=True, exist_ok=True)
+        # .claude-company/skills 와 .codex/skills 모두 .claude/skills 를 공유한다
+        shared = home / '.claude' / 'skills'
+        self.make_link(home / '.claude-company' / 'skills', shared)
+        self.make_link(home / '.codex' / 'skills', shared)
+        crew.write_json(crew.home() / 'local.json', {'agents': {
+            'claude-co': {'command': 'claude', 'config_dir': '~/.claude-company', 'env': {'CLAUDE_CONFIG_DIR': '~/.claude-company'}},
+            'claude-per': {'command': 'claude', 'config_dir': '~/.claude', 'env': {'CLAUDE_CONFIG_DIR': None}},
+        }})
+        old_repo = home / 'old-repo'
+        for name in ('herdr-crew-claude', 'herdr-crew-codex', 'herdr-crew-agy'):
+            d = old_repo / name
+            d.mkdir(parents=True)
+            (d / 'keep.txt').write_text('keep', encoding='utf-8')
+        # .claude 와 .claude-company 가 같은 herdr-crew-claude 링크를 공유
+        self.make_link(shared / 'herdr-crew-claude', old_repo / 'herdr-crew-claude')
+        self.make_link(shared / 'herdr-crew-codex', old_repo / 'herdr-crew-codex')
+        self.make_link(home / '.gemini' / 'config' / 'skills' / 'herdr-crew-agy', old_repo / 'herdr-crew-agy')
+        hook_files = {
+            home / '.claude' / 'settings.json': {'hooks': {'SessionStart': [{'matcher': '.*', 'hooks': [{'type': 'command', 'command': 'python3 /old/herdr-crew-core/hooks/session-start.py claude', 'timeout': 5}]}]}},
+            home / '.claude-company' / 'settings.json': {'hooks': {'SessionStart': [{'matcher': '.*', 'hooks': [{'type': 'command', 'command': 'python3 /old/herdr-crew-core/hooks/session-start.py claude', 'timeout': 5}]}]}},
+            home / '.codex' / 'hooks.json': {'hooks': {'SessionStart': [{'hooks': [{'type': 'command', 'command': 'python3 /old/herdr-crew-core/hooks/session-start.py codex', 'timeout': 5}]}]}},
+            home / '.gemini' / 'config' / 'hooks.json': {'herdr-crew': {'SessionStart': [{'type': 'command', 'command': 'python3 /old/herdr-crew-core/hooks/session-start.py agy', 'timeout': 5}]}},
+        }
+        for p, data in hook_files.items():
+            p.write_text(json.dumps(data), encoding='utf-8')
+        fake_which = lambda name: '/bin/' + name if name in ('claude', 'codex', 'agy') else None
+        with patch.object(self.install.shutil, 'which', fake_which), patch.object(self.install.Installer, 'cleanup_git_exclude', lambda self: None), redirect_stdout(io.StringIO()) as out1:
+            self.assertEqual(self.install.main([]), 0)
+        self.assertEqual(out1.getvalue().count('hook updated'), 4, out1.getvalue())
+        after_first = {p: p.read_text(encoding='utf-8') for p in hook_files}
+        for p, text in after_first.items():
+            self.assertIn('herdr-crew/hooks/session-start.', text.replace('\\', '/'), p)
+            self.assertNotIn('herdr-crew-core', text, p)
+        for link in ('.claude/skills/herdr-crew', '.claude-company/skills/herdr-crew',
+                     '.codex/skills/herdr-crew', '.gemini/config/skills/herdr-crew'):
+            self.assertTrue(self.install.Installer.same(home / link, self.install.SKILL_DIR), link)
+        for old in ('.claude/skills/herdr-crew-claude', '.claude-company/skills/herdr-crew-claude',
+                    '.codex/skills/herdr-crew-codex', '.gemini/config/skills/herdr-crew-agy'):
+            self.assertFalse(os.path.lexists(home / old), old)
+        for name in ('herdr-crew-claude', 'herdr-crew-codex', 'herdr-crew-agy'):
+            self.assertEqual((old_repo / name / 'keep.txt').read_text(encoding='utf-8'), 'keep')
+        # 두 번째 실행: 종료 코드 0, 모든 파일·백업 무변경
+        with patch.object(self.install.shutil, 'which', fake_which), patch.object(self.install.Installer, 'cleanup_git_exclude', lambda self: None), redirect_stdout(io.StringIO()) as out2:
+            self.assertEqual(self.install.main([]), 0)
+        self.assertEqual(out2.getvalue().count('link ok'), 4, out2.getvalue())
+        self.assertEqual(out2.getvalue().count('hook ok'), 4, out2.getvalue())
+        for p, first in after_first.items():
+            self.assertEqual(p.read_text(encoding='utf-8'), first, p)
+            self.assertEqual(len(list(p.parent.glob(p.name + '.bak-*-herdr-env'))), 1, p)
+        # 적용 시점에 다른 대상이 생겼으면 STOP
+        conflict = home / 'other-dir'
+        conflict.mkdir()
+        inst = self.install.Installer(False)
+        plan = {'new': conflict, 'new_action': 'create', 'old_action': None}
+        with self.assertRaises(self.install.Stop):
+            inst.apply_links(plan)
+
 
 if __name__ == '__main__': unittest.main()

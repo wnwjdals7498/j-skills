@@ -194,10 +194,16 @@ class Installer:
 
     def apply_links(self, link_plan):
         new = link_plan['new']
-        if link_plan['new_action'] == 'ok':
-            self.say('link ok', new)
-        elif self.dry:
-            self.say('link create', new, '->', SKILL_DIR)
+        if self.dry:
+            if link_plan['new_action'] == 'ok':
+                self.say('link ok', new)
+            else:
+                self.say('link create', new, '->', SKILL_DIR)
+        elif os.path.lexists(new):
+            if self.same(new, SKILL_DIR):
+                self.say('link ok', new)
+            else:
+                raise Stop(f'다른 대상이 이미 있음 {new} -> {os.path.realpath(new)}')
         else:
             new.parent.mkdir(parents=True, exist_ok=True)
             kind = self.make_dir_link(new, SKILL_DIR)
@@ -206,7 +212,7 @@ class Installer:
             old, target = link_plan['old_action']
             if self.dry:
                 self.say('old link remove', old, '->', target)
-            else:
+            elif os.path.lexists(old):
                 self.remove_link(old)
                 self.say('old link removed', old, '->', target)
 

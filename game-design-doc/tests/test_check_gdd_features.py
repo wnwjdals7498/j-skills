@@ -1,4 +1,4 @@
-"""check_gdd.py 개선 1~8 의 통과·실패 테스트.
+"""check_gdd.py 기능별 통과·실패 테스트.
 
 1 한글 출력(cp949 흉내) · 2 금지 동의어 · 3 규칙 필수 항목 · 4 규칙↔테스트 연결표
 5 결정 영향 조회 · 6 상수 값 불일치 · 7 범위 ID · 8 JSON 출력과 CI 예시
@@ -135,7 +135,7 @@ GLOSSARY = """# L0-02 용어
 | `TICK` | 틱 | frame, step | L1-03 |
 | `FRAME` | 프레임 | tick(혼용 금지) | L1-03 |
 | `ORE` | 광석 | resource(문장 중 허용), mineral | L1-06a |
-| `GATE` | 문 | Irim 외 철자, door | L1-06e |
+| `GATE` | 문 | Moonvale 외 철자, door | L1-06e |
 | `NONE` | 없음 | — | |
 """
 
@@ -231,7 +231,7 @@ class SynonymTest(unittest.TestCase):
         self.assertIn("키와 겹쳐 뺀 것 2개", out)
 
     def test_free_text_item_is_skipped_but_neighbours_still_checked(self):
-        code, out = syn_run("Irim\n")
+        code, out = syn_run("Moonvale\n")
         self.assertEqual(code, 0, out)
         self.assertIn("해석하지 못해 건너뛴 것 1개", out)
         code, out = syn_run("door\n")
@@ -271,17 +271,18 @@ class SynonymTest(unittest.TestCase):
 
     def test_parse_synonyms_unit(self):
         parse = check_gdd.parse_synonyms
-        self.assertEqual(parse("Life, Health"), ([("Life", False), ("Health", False)], 0))
-        self.assertEqual(parse("rand(식 안의 `rand`는 허용)"), ([("rand", True)], 0))
-        self.assertEqual(parse("tick(혼용 금지)"), ([("tick", False)], 0))
+        why, one = "낱말 하나가 아님", "한 글자라 다른 낱말 속에서도 걸림"
+        self.assertEqual(parse("Life, Health"), ([("Life", False), ("Health", False)], []))
+        self.assertEqual(parse("rand(식 안의 `rand`는 허용)"), ([("rand", True)], []))
+        self.assertEqual(parse("tick(혼용 금지)"), ([("tick", False)], []))
         self.assertEqual(parse("pixel(문장 중), box(대화 상자와 혼동)"),
-                         ([("pixel", True), ("box", True)], 0))
-        self.assertEqual(parse("Irim 외 철자"), ([], 1))
-        self.assertEqual(parse("—"), ([], 0))
-        self.assertEqual(parse("  "), ([], 0))
-        self.assertEqual(parse("game time, a\\|b"), ([("game time", False)], 2))
-        self.assertEqual(parse("`game_time`, clock"), ([("game_time", False), ("clock", False)], 0))
-        self.assertEqual(parse("north/south 표기"), ([("north", False)], 1))
+                         ([("pixel", True), ("box", True)], []))
+        self.assertEqual(parse("Moonvale 외 철자"), ([], [("Moonvale 외 철자", why)]))
+        self.assertEqual(parse("—"), ([], []))
+        self.assertEqual(parse("  "), ([], []))
+        self.assertEqual(parse("game time, a\\|b"), ([("game time", False)], [("a", one), ("b", one)]))
+        self.assertEqual(parse("`game_time`, clock"), ([("game_time", False), ("clock", False)], []))
+        self.assertEqual(parse("north/south 표기"), ([("north", False)], [("south 표기", why)]))
 
 
 def syn_run_json(text, *args):

@@ -18,7 +18,7 @@ check_gdd = importlib.util.module_from_spec(_spec)
 sys.modules["check_gdd"] = check_gdd  # dataclass 가 모듈을 찾는다
 _spec.loader.exec_module(check_gdd)
 
-DOMAINS = "COMBAT,MINING,ITEM,MAP,TIME,SAVE,UI,INPUT,AUDIO,MEDIA,STORY,QA"
+DOMAINS = "COMBAT,ENEMY,PROGRESS,MAP,TIME,SAVE,NET,UI,INPUT,AUDIO,MEDIA,QA"
 
 COMBAT = """# L1-06a 전투
 
@@ -366,7 +366,7 @@ class FinalTest(unittest.TestCase):
         self.assertIn("psm/psm_pc.md:1", out)
 
     def test_open_placeholder_form_is_not_a_remnant(self):
-        code, out = run_check({"README.md": "작업 중에는 `OPEN_{약어}_{NN}`을 쓴다.\n"}, "--final")
+        code, out = run_check({"L0-02-ids.md": "작업 중에는 `OPEN_{약어}_{NN}`을 쓴다.\n"}, "--final")
         self.assertEqual(code, 0, out)
 
 
@@ -455,8 +455,9 @@ class ReadTest(unittest.TestCase):
         self.assertIn("RULE_COMBAT_030 정의 없음", out)
 
 
-def extract_skeleton_files():
-    lines = (ROOT / "references" / "skeletons.md").read_text(encoding="utf-8").split("\n")
+def extract_skeleton_files(source="skeletons.md", prefix=""):
+    """참고 문서의 `## 파일: <이름>` 블록을 꺼낸다. prefix를 주면 그것으로 시작하는 파일만, 앞부분을 떼고 돌려준다."""
+    lines = (ROOT / "references" / source).read_text(encoding="utf-8").split("\n")
     files = {}
     i = 0
     while i < len(lines):
@@ -470,7 +471,8 @@ def extract_skeleton_files():
             while lines[k].rstrip() != "````":
                 body.append(lines[k])
                 k += 1
-            files[m.group(1)] = "\n".join(body) + "\n"
+            if m.group(1).startswith(prefix):
+                files[m.group(1)[len(prefix):]] = "\n".join(body) + "\n"
             i = k
         i += 1
     return files
@@ -483,7 +485,8 @@ class SkeletonTest(unittest.TestCase):
         files = extract_skeleton_files()
         for name in ("README.md", "L0-01-charter.md", "L0-02-glossary-ids.md",
                      "L0-03-decision-register.md", "L1-03-world.md", "L1-04-input-ui.md",
-                     "L1-06a-combat.md", "L1-08-presentation-audio.md", "L1-09-qa.md",
+                     "L1-05-data-save.md", "L1-06a-combat.md", "L1-06b-monsters.md", "L1-06c-progress.md",
+                     "L1-07-events-ports.md", "L1-08-presentation-audio.md", "L1-09-qa.md",
                      "psm/psm_pc_engine.md"):
             self.assertIn(name, files)
 
@@ -492,8 +495,14 @@ class SkeletonTest(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("U 항목 2개, 미확정 1개", out)
         self.assertIn("금지 동의어: 용어표 1개", out)
-        self.assertIn("상수 CONST_: 등록 3개", out)
+        self.assertIn("상수 CONST_: 등록 7개", out)
         self.assertIn("테스트 없는 것 0개", out)
+
+    def test_skeleton_passes_full_scale_with_only_the_pending_u_warning(self):
+        code, data = run_json(extract_skeleton_files(), "--scale", "full", "--require-tests", strict=True)
+        self.assertEqual(code, 0, data["errors"])
+        self.assertEqual([w["check"] for w in data["warnings"]], ["register"])
+        self.assertTrue(all(data["stats"]["rule_status"].values()), data["stats"]["rule_status"])
 
     def test_skeleton_passes_require_tests(self):
         code, out = run_check(extract_skeleton_files(), "--require-tests", strict=True)
@@ -504,8 +513,10 @@ class SkeletonTest(unittest.TestCase):
         reg = files["L0-03-decision-register.md"]
         self.assertIn("| U 대기 |", reg)
         files["L0-03-decision-register.md"] = reg.replace("| U 대기 |", "| U 확정 |")
-        code, out = run_check(files, "--final", "--domains", DOMAINS, "--require-tests", strict=True)
+        code, out = run_check(files, "--final", "--scale", "full", "--domains", DOMAINS,
+                              "--require-tests", strict=True)
         self.assertEqual(code, 0, out)
+        self.assertIn("경고 0건", out)
 
     def test_skeleton_range_ids_are_expanded(self):
         files = extract_skeleton_files()
@@ -547,6 +558,23 @@ class SkeletonTest(unittest.TestCase):
         code, out = run_check(files, strict=True)
         self.assertEqual(code, 1)
         self.assertIn("L1-03-world.md", out)
+
+class SmallSkeletonTest(unittest.TestCase):
+    """references/skeletons-small.md 의 두 예시가 맞는 규모의 최종 검사를 오류·경고 없이 통과한다."""
+
+    def test_one_page(self):
+        files = extract_skeleton_files("skeletons-small.md", "lite/")
+        self.assertEqual(list(files), ["GDD.md"])
+        code, data = run_json(files, "--scale", "lite", "--final", strict=True)
+        self.assertEqual((code, data["errors"], data["warnings"]), (0, [], []))
+        self.assertNotIn("실시간", data["stats"]["modules_on"])
+
+    def test_tabletop(self):
+        files = extract_skeleton_files("skeletons-small.md", "tabletop/")
+        self.assertIn("L1-03-table.md", files)
+        code, data = run_json(files, "--scale", "standard", "--final", "--require-tests", strict=True)
+        self.assertEqual((code, data["errors"], data["warnings"]), (0, [], []))
+        self.assertIn("비디지털", data["stats"]["modules_on"])
 
 
 if __name__ == "__main__":

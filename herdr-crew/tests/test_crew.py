@@ -3,6 +3,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import tempfile
@@ -765,6 +766,96 @@ class InstallTest(unittest.TestCase):
         plan = {'new': conflict, 'new_action': 'create', 'old_action': None}
         with self.assertRaises(self.install.Stop):
             inst.apply_links(plan)
+
+
+class WatchSubTest(unittest.TestCase):
+    SCRIPT = Path(__file__).resolve().parents[1] / 'scripts/watch_sub.sh'
+
+    @staticmethod
+    def find_sh():
+        sh = shutil.which('sh')
+        extra = []
+        if not sh:
+            git = shutil.which('git')
+            if git:
+                root = Path(git).resolve().parents[1]
+                cand = root / 'bin' / 'sh.exe'
+                if cand.exists():
+                    sh = str(cand)
+                    extra = [str(root / 'bin'), str(root / 'usr' / 'bin')]
+        return sh, extra
+
+    def run_watch(self, screen_text, task='t', count_on_second_gone=False, extra_env=None):
+        sh, extra_path = self.find_sh()
+        if not sh:
+            self.skipTest('sh not available')
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            stub_dir = tmp_p / 'bin'
+            stub_dir.mkdir()
+            herdr_stub = stub_dir / 'herdr'
+            herdr_stub.write_text(
+                '#!/bin/sh\n'
+                'if [ "$1" = "pane" ] && [ "$2" = "read" ]; then\n'
+                '  if [ -n "${FAKE_READ_COUNT_FILE:-}" ]; then\n'
+                '    c=0; [ -f "$FAKE_READ_COUNT_FILE" ] && c=$(cat "$FAKE_READ_COUNT_FILE")\n'
+                '    c=$((c + 1)); printf "%s" "$c" > "$FAKE_READ_COUNT_FILE"\n'
+                '    if [ "$c" -ge 2 ]; then echo "not found" >&2; exit 1; fi\n'
+                '  fi\n'
+                '  cat "$FAKE_SCREEN_FILE"; exit 0\n'
+                'fi\n'
+                'if [ "$1" = "pane" ] && [ "$2" = "list" ]; then\n'
+                '  if [ -n "${FAKE_READ_COUNT_FILE:-}" ] && [ -f "$FAKE_READ_COUNT_FILE" ] && [ "$(cat "$FAKE_READ_COUNT_FILE")" -ge 2 ]; then exit 0; fi\n'
+                '  echo \'{"result":{"panes":[{"pane_id":"p1"}]}}\'; exit 0\n'
+                'fi\n'
+                'exit 0\n',
+                encoding='utf-8', newline='\n',
+            )
+            os.chmod(herdr_stub, 0o755)
+            screen_file = tmp_p / 'screen.txt'
+            screen_file.write_text(screen_text, encoding='utf-8', newline='\n')
+            run_dir = tmp_p / 'run'
+            run_dir.mkdir()
+            path_parts = [str(stub_dir)] + extra_path + ([os.environ['PATH']] if 'PATH' in os.environ else [])
+            env = {
+                'PATH': os.pathsep.join(path_parts),
+                'RUN': str(run_dir),
+                'WATCH_INTERVAL': '1',
+                'FAKE_SCREEN_FILE': str(screen_file),
+            }
+            for k in ('SYSTEMROOT', 'TMP', 'TEMP'):
+                if k in os.environ:
+                    env[k] = os.environ[k]
+            if count_on_second_gone:
+                env['FAKE_READ_COUNT_FILE'] = str(tmp_p / 'count.txt')
+            if extra_env:
+                env.update(extra_env)
+            proc = subprocess.run([sh, str(self.SCRIPT), task, 'p1', 'agent1'], env=env, capture_output=True, timeout=10)
+            return proc.returncode, proc.stdout.decode('utf-8', 'replace').strip()
+
+    def test_marker_requires_standalone_line(self):
+        # (a) 지시문 줄/접두 텍스트/접미 텍스트/유사 task-id만 있는 화면은 DONE·QUESTION이 아니다
+        prompt_only = (
+            '> ...brief.md 파일을 읽고 그대로 수행해. 끝나면 보고서를 쓰고 CREW-DONE t 를 출력해.\n'
+            '지시문 CREW-DONE t\n'
+            'CREW-DONE t extra\n'
+            'CREW-DONE t2\n'
+            '> 끝나면 CREW-QUESTION t 를 출력해.\n'
+            '지시문 CREW-QUESTION t\n'
+        )
+        rc, out = self.run_watch(prompt_only, count_on_second_gone=True, extra_env={'LC_ALL': 'C'})
+        self.assertEqual((rc, out), (0, 'GONE'))
+
+        # (b) TUI 글머리(●, ⏺, •) 뒤 단독 마커 -> DONE
+        for bullet in ('●', '⏺', '•'):
+            rc, out = self.run_watch(f'{prompt_only}{bullet} CREW-DONE t\n')
+            self.assertEqual((rc, out), (0, 'DONE'), bullet)
+
+        # (c) 단독 줄 마커 -> DONE / QUESTION
+        rc, out = self.run_watch(f'{prompt_only}CREW-DONE t  \n')
+        self.assertEqual((rc, out), (0, 'DONE'))
+        rc, out = self.run_watch(f'{prompt_only}● CREW-QUESTION t\n')
+        self.assertEqual((rc, out), (0, 'QUESTION'))
 
 
 if __name__ == '__main__': unittest.main()

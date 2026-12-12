@@ -104,7 +104,7 @@ RUN=$(CREW rundir)                             # 지시문·보고서 폴더
 herdr agent prompt <name> "다음 파일의 지시를 그대로 수행해: $RUN/<task-id>.brief.md"
 # 대기: references/hosts.md의 대기 방법
 herdr agent wait <name> --timeout <ms>
-herdr pane wait-output <pane> --match "CREW-DONE <task-id>" --source recent-unwrapped --lines 400 --timeout 3000
+herdr pane wait-output <pane> --regex "(?m)^[^\r\n[:alnum:]]*CREW-DONE <task-id>[ \t\r]*$" --source recent-unwrapped --lines 400 --timeout 3000
 # 보고서 읽기: $RUN/<task-id>.report.md
 CREW release <name>                            # 검증 끝, 후속 작업 없음
 ```

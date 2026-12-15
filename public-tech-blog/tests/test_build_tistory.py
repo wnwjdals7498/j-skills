@@ -1,4 +1,5 @@
 import base64
+import json
 import subprocess
 import sys
 import tempfile
@@ -109,21 +110,22 @@ class BuildTest(unittest.TestCase):
 class CheckTistoryTest(unittest.TestCase):
     def problems(self, html):
         text = f"## 제목\n## 태그\n```html\n{html}\n```\n"
-        return "\n".join(check_post.check_tistory(text)[0])
+        found = check_post.check_tistory(text)[0]
+        return "\n".join(p for p in found if "ptb-post" not in p)
 
     def test_rejects_unsafe_html(self):
         cases = {
-            "<style>": "<style>p{}</style>",
+            "night_css와 다름": "<style>p{}</style>",
+            "color:inherit 없음": "<p>a</p>",
             "'class'": '<p class="x">a</p>',
             "'position'": '<p style="position:absolute">a</p>',
             "url()": '<p style="color:url(x)">a</p>',
             "base64 PNG": '<img src="https://example.com/a.png" alt="a">',
             "한쪽만 고정": '<p style="color:#111111">a</p>',
-            "color:inherit": '<p style="color:inherit">a</p>',
             "배경색 중 한쪽": '<p style="background-color:#ffffff">a</p>',
             "alt 없음": f'<img src="data:image/png;base64,{base64.b64encode(PNG).decode()}">',
             "깨짐": '<img src="data:image/png;base64,AAAA" alt="a">',
-            "짝이 맞지": "<div><p>a</div>",
+            "짝이 맞지": "<div><span>a</div>",
             "href": '<a href="javascript:x">a</a>',
         }
         for message, html in cases.items():
@@ -135,6 +137,10 @@ class CheckTistoryTest(unittest.TestCase):
             with self.subTest(style):
                 self.assertEqual(self.problems(f'<span style="{style}">a</span>'), "")
 
+    def test_missing_night_support_is_reported(self):
+        text = "## 제목\n## 태그\n```html\n<div>a</div>\n```\n"
+        self.assertIn("ptb-post", "\n".join(check_post.check_tistory(text)[0]))
+
     def test_deny_term_ignores_base64_but_not_text(self):
         body = '---\ntitle: a\ntags: b\nsummary: c\n---\n<img src="data:image/png;base64,AcmeAAAA">\n'
         self.assertEqual(check_post.check(body, ["acme"])[0], [])
@@ -142,6 +148,13 @@ class CheckTistoryTest(unittest.TestCase):
 
 
 class StyleAndDiagramTest(unittest.TestCase):
+    def test_every_text_style_follows_outer_color(self):
+        css = json.loads(build_tistory.STYLE_FILE.read_text(encoding="utf-8"))
+        for key in set(css) - {"_comment", "night_css", "wrapper", "img", "pre", "pre_code"}:
+            with self.subTest(key):
+                self.assertIn("color:inherit", css[key])
+        self.assertNotIn(";color:", css["wrapper"])  # night_css sets it here; inline would win
+
     def test_kit_writes_valid_escaped_xml(self):
         d = Diagram('a "b" & c')
         a = d.box(0, 0, 100, 50, "x < y\n둘째 줄")

@@ -2,7 +2,8 @@
 """Turn a Markdown draft into one paste-ready Tistory Markdown file.
 
 The output holds front matter, title and tag candidates, and a single ```html block:
-inline styles only, draw.io diagrams exported to PNG and embedded as base64.
+inline styles plus one small night-mode <style>, draw.io diagrams exported to PNG
+and embedded as base64.
 Standard library only. Needs draw.io Desktop when the draft references .drawio files.
 """
 
@@ -269,7 +270,9 @@ def render_markdown(body: str, css: dict[str, str], image: Callable[[str, str, s
             # Tistory resets <p> margins with !important, so spacing lives on the outer div.
             out.append(f'<div style="{css["lead" if lead_open else "block"]}">{paragraph(rows)}</div>')
             lead_open = False
-    return f'<div style="{css["wrapper"]}">\n' + "\n".join(out) + "\n</div>"
+    # If Tistory ever drops <style> or class, the inline color:inherit still covers most skins.
+    return (f'<style>{css["night_css"]}</style>\n<div class="ptb-post" style="{css["wrapper"]}">\n'
+            + "\n".join(out) + "\n</div>")
 
 
 # ---------------------------------------------------------------- output
@@ -329,15 +332,18 @@ def main(argv: list[str] | None = None) -> int:
     except (BuildError, OSError) as exc:
         print(f"ERROR {exc}", file=sys.stderr)
         return 1
-    for path, skin in ((args.preview, "background:#ffffff;color:#222222"),
-                       (args.preview_dark, "background:#1e1e1e;color:#dddddd")):
+    # Skins often pin a dark text colour on elements and only swap the page colours at night.
+    pinned = ",".join(f".contents_style {t}" for t in ("p", "li", "th", "td", "h2", "h3", "figcaption"))
+    for path, skin, mode in ((args.preview, "background:#ffffff;color:#222222", "light"),
+                             (args.preview_dark, "background:#1e1e1e;color:#dddddd", "dark")):
         if not path:
             continue
-        page = ('<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8">'
+        page = (f'<!DOCTYPE html><html lang="ko" data-theme="{mode}"><head><meta charset="utf-8">'
                 '<meta name="viewport" content="width=device-width,initial-scale=1"><title>preview</title>'
                 # Same reset the live Tistory page applies to post bodies.
                 "<style>.tt_article_useless_p_margin p{padding-top:0!important;padding-bottom:0!important;"
-                "margin-top:0!important;margin-bottom:0!important}</style></head>"
+                "margin-top:0!important;margin-bottom:0!important}"
+                f"{pinned}{{color:#333333}}</style></head>"
                 f'<body style="{skin}"><div class="tt_article_useless_p_margin contents_style">{html}</div></body></html>')
         path.write_text(page, encoding="utf-8")
     print(f"{output}: 그림 {images}개, HTML {len(html.encode('utf-8')) / 1024:.0f} KB")

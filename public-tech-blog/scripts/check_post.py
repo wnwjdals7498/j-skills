@@ -6,7 +6,8 @@ unbalanced code fences, missing front matter keys.
 Warnings (exit 0): prose length outside the target range.
 
 --tistory checks a build_tistory.py result instead: one ```html block, inline styles
-from the allow-list only, every image embedded as base64 with alt text.
+from the allow-list only, night-mode safe colours, every image embedded as base64 with
+alt text.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
+import json
 import re
 import sys
 from html.parser import HTMLParser
@@ -33,7 +35,9 @@ DATA_URI = re.compile(r"data:image/[a-z+.-]+;base64,[A-Za-z0-9+/=]+")
 ALLOWED_TAGS = {"a", "blockquote", "br", "code", "div", "em", "figcaption", "figure", "h2", "h3", "hr", "img", "li", "ol", "p", "pre", "span", "strong", "table", "tbody", "td", "th", "thead", "tr", "ul"}
 ALLOWED_PROPS = {"background-color", "border", "border-bottom", "border-collapse", "border-left", "border-radius", "box-sizing", "color", "display", "font-family", "font-size", "font-weight", "height", "line-height", "list-style-type", "margin", "max-width", "overflow-wrap", "overflow-x", "padding", "text-align", "text-decoration", "vertical-align", "white-space", "width", "word-break"}
 ALLOWED_ATTRS = {"style", "href", "src", "alt", "width", "height"}
-INLINE_TAGS = {"a", "code", "em", "span", "strong"}
+TEXT_TAGS = {"a", "blockquote", "figcaption", "h2", "h3", "li", "p", "strong", "td", "th"}
+STYLE_FILE = Path(__file__).resolve().parents[1] / "assets" / "tistory-style.json"
+WRAPPER_CLASS = "ptb-post"
 VOID_TAGS = {"br", "hr", "img"}
 MAGIC = {"image/png": b"\x89PNG", "image/jpeg": b"\xff\xd8\xff", "image/gif": b"GIF8", "image/webp": b"RIFF"}
 
@@ -45,14 +49,23 @@ class TistoryHtml(HTMLParser):
         super().__init__()
         self.problems: list[str] = []
         self.images = 0
+        self.has_night_css = False
+        self.has_wrapper = False
+        self._night_css: str = json.loads(STYLE_FILE.read_text(encoding="utf-8"))["night_css"]
         self._open: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "style" and not attrs:  # its text is compared in handle_data
+            self._open.append(tag)
+            return
         if tag not in ALLOWED_TAGS:
             self.problems.append(f"HTML: 허용 밖 태그 <{tag}>")
         if tag not in VOID_TAGS:
             self._open.append(tag)
         values = {k: v or "" for k, v in attrs}
+        if tag == "div" and values.get("class") == WRAPPER_CLASS:
+            self.has_wrapper = True
+            del values["class"]
         for name in values:
             if name not in ALLOWED_ATTRS:
                 self.problems.append(f"HTML: <{tag}>에 허용 밖 속성 '{name}'")
@@ -70,8 +83,8 @@ class TistoryHtml(HTMLParser):
         fixed_background = background != "transparent" and not background.startswith("rgba(")
         if fixed_text != fixed_background:
             self.problems.append(f"HTML: <{tag}>의 글자색과 배경색 중 한쪽만 고정됨(야간모드에서 안 보일 수 있음)")
-        if rules.get("color") == "inherit" and tag not in INLINE_TAGS:
-            self.problems.append(f"HTML: <{tag}>에 color:inherit(스킨의 야간모드 색을 막음)")
+        if tag in TEXT_TAGS and "color" not in rules:
+            self.problems.append(f"HTML: <{tag}>에 color:inherit 없음(스킨이 박은 짙은 글자색이 밤에도 남음)")
         if tag == "a" and not values.get("href", "").startswith(("https://", "http://")):
             self.problems.append("HTML: <a>의 href가 http(s) 주소가 아님")
         if tag == "img":
@@ -92,6 +105,13 @@ class TistoryHtml(HTMLParser):
             raw = b""
         if not raw.startswith(MAGIC[mime]):
             self.problems.append(f"HTML: 그림 {self.images}번의 base64가 깨짐")
+
+    def handle_data(self, data: str) -> None:
+        if self._open and self._open[-1] == "style":
+            if data == self._night_css:
+                self.has_night_css = True
+            else:
+                self.problems.append("HTML: <style> 내용이 tistory-style.json의 night_css와 다름")
 
     def handle_endtag(self, tag: str) -> None:
         if tag in VOID_TAGS:
@@ -114,6 +134,8 @@ def check_tistory(text: str) -> tuple[list[str], int]:
     parser.feed(blocks[0])
     parser.close()
     problems = list(dict.fromkeys(parser.problems))
+    if not (parser.has_night_css and parser.has_wrapper):
+        problems.append("HTML: 야간모드용 <style> 또는 ptb-post 감싸기 없음")
     for section in ("## 제목", "## 태그"):
         if section not in text.splitlines():
             problems.append(f"'{section}' 절 없음")

@@ -23,6 +23,7 @@ def run(body: str, *extra: str):
             [sys.executable, str(SCRIPT), str(post), *args],
             capture_output=True,
             text=True,
+            check=False,
         )
 
 
